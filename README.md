@@ -10,6 +10,14 @@ A standalone, near-pure-Python collector that keeps local copies of public vulne
 records, the CISA KEV catalog, EPSS scores, GitHub advisories, NVD and OSV records) and a small read function for other
 modules. It does not scan, match, or write findings.
 
+## Skills it carries
+
+`tap_plugin/vuln_mosaic/skills/build-vulnerability-collector/` is the procedure for building a TAP
+collector for a vulnerability-management product, drawn from anchore-tap, tenable-tap and qualys-tap.
+It is documentation only; nothing in the plugin imports it. A TAP session that checks this plugin out
+under `_dev-plugins/` gets it as a slash command through `scripts/wire-skills.sh`; elsewhere, read it
+by path. Lessons from each use are appended to its `LESSONS.md` by PR.
+
 ## What lives elsewhere
 
 - Scanning and matching: grype-tap. KEV for vulnerabilities Grype matched stays with grype-tap.
