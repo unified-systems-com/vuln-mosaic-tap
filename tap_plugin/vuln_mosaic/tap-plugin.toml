@@ -29,4 +29,6 @@ sha256 = "f62012cb9865bfe8968c8b72e820698c44b7fa14307d4823ec6c5877c2230955"
 # Seeded data this plugin ships: the schedule that fires the refresh collector. The
 # schedule-grift-targets guard verifies the SCHEDULED_TARGET edge resolves to the registered collector.
 [grift]
+# The collector's one not-configurable run configuration, before the schedule that targets it.
+run_configuration = "grift/run-configuration.grift.json"
 schedule = "grift/schedule.grift.json"
