@@ -228,14 +228,36 @@ def run_write(grid, home, settings=None, facts=_facts):
 
 
 def test_only_nodes_with_something_to_add_are_patched_with_their_version(home) -> None:  # enrich-5
+    from tap_grid.caller_context import get_caller_context, set_caller_context
+
     grid = Grid([_row(1), _row(2, ver=7, title="kept", cwes=[])])
-    out = run_write(grid, home)
+    prior = get_caller_context()
+    set_caller_context(None)  # no run batch open: the write mints its own, which must carry a label
+    try:
+        out = run_write(grid, home)
+    finally:
+        set_caller_context(prior)
     ops = [op for batch, _ in grid.batches for op in batch]
     assert len(ops) == 1 and ops[0].verb == "patch_node", "a patch, never a create; a node with nothing to add is not touched"
     assert ops[0].target == "eid-1" and ops[0].entity_expected_version == 1
     assert ops[0].payload == {"cwes": ["CWE-506"], "title": "T"}
     assert (out.patched, out.unchanged, out.failed, out.fields) == (1, 1, 0, 2)
     assert grid.batches[0][1]["batch_name"] == "vuln_mosaic enrichment" and grid.batches[0][1]["batch_description"]
+
+
+def test_a_write_that_joins_a_run_batch_passes_no_label(home) -> None:  # enrich-5, tap req-grid-service-batch-caller-name-4
+    """Under tap_cares the write joins the run's ambient batch, whose name core refuses to change: no label is sent."""
+    from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+
+    grid = Grid([_row(1)])
+    prior = get_caller_context()
+    set_caller_context(CallerContext(batch_id="01a00000-0000-7000-8000-000000000001"))
+    try:
+        out = run_write(grid, home)
+    finally:
+        set_caller_context(prior)
+    assert out.patched == 1 and out.failed == 0
+    assert grid.batches and all("batch_name" not in kw and "batch_description" not in kw for _, kw in grid.batches)
 
 
 def test_patches_go_in_batches_of_fifty(home) -> None:  # enrich-5

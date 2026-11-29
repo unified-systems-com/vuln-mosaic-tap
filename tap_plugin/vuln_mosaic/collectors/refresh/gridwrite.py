@@ -72,6 +72,22 @@ def _error_text(result: Any) -> str:
     return "; ".join(str(getattr(e, "message", e)) for e in errors)[:200] or "refused"
 
 
+def _batch_label() -> dict[str, str]:
+    """The label for a batch this write mints, or nothing when it joins one already open.
+
+    Under tap_cares a write joins the run's ambient batch, and core refuses a caller's ``batch_name`` /
+    ``batch_description`` that differ from the joined batch's own (``req-grid-service-batch-caller-name-4``): a
+    joined batch keeps its own name. Outside a run (a manual call, a test) the write mints its batch, which must
+    say what it is (``req-grid-service-batch-label-required``), so the label is passed only then.
+    """
+    from tap_grid.caller_context import get_caller_context
+
+    ambient = get_caller_context()
+    if ambient is not None and ambient.batch_id:
+        return {}
+    return {"batch_name": BATCH_NAME, "batch_description": BATCH_DESCRIPTION}
+
+
 def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., Any], out: EnrichResult) -> None:
     from tap_grid.service_types import WriteOperation
 
@@ -86,7 +102,7 @@ def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., An
             return
         chunk = stripped
     ops = [WriteOperation(verb="patch_node", target=eid, payload=patch, entity_expected_version=ver) for eid, ver, patch in chunk]
-    result = batch(ops, batch_name=BATCH_NAME, batch_description=BATCH_DESCRIPTION)
+    result = batch(ops, **_batch_label())
     if result.success:
         out.patched += len(chunk)
         out.fields += sum(len(patch) for _, _, patch in chunk)
