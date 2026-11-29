@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.7.3...v0.8.0) (2026-11-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* needs TAP >= 0.6.0.
+
+### Features
+
+* raise the floor to TAP 0.6.0 and restamp the GRIFT record floors ([814ff75](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/814ff75c5ca6a4894e1976498271041b19aba1cc))
+* run configurations: the refresh collector cut-over ([120d287](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/120d287e6721cefd547026c418e5bca39800de56))
+
 ## [0.7.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.7.2...v0.7.3) (2026-11-25)
 
 
