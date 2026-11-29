@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.8.0" # x-release-please-version
+plugin_version = "0.8.1" # x-release-please-version
 requires_tap = ">=0.6.0"  # the 0.6.0 reset (COMPAT_FLOOR); no migrations, so only the floor and the GRIFT record floors (spine 2, batch 2) move
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
@@ -24,7 +24,7 @@ status = "compatible"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (empty) + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "8a66fe05e167f29730c16741b9a3cb9fa7ce291f2831d1682dfd3afb6fecc724"
+sha256 = "6e899b14f5a97fca7377abb47e4f7f5e69fc1d32d6ec9e9fe0b8f366d047794d"
 
 # Seeded data this plugin ships: the schedule that fires the refresh collector. The
 # schedule-grift-targets guard verifies the SCHEDULED_TARGET edge resolves to the registered collector.
