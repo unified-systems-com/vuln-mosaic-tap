@@ -25,8 +25,8 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    # Pinned to tap v0.4.9 (86f9d918), the manifest floor: its GRIFT schema reads format "1"
-    # headers. Renovate does not track this pin; move it with the floor.
-    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@86f9d918ad5ac2cce52225d3c5a4dd0596aab68e
+    # Pinned to tap v0.6.0 (9006ac12), the manifest floor (COMPAT_FLOOR).
+    # Renovate does not track this pin; move it with the floor.
+    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@9006ac12107c406fbf12a650dd4e8eb6492e86c9
     with:
       plugin_slug: vuln_mosaic
