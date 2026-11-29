@@ -20,7 +20,9 @@ from tap_plugin.vuln_mosaic.refresh import run_refresh
 from tap_plugin.vuln_mosaic.settings import SettingsError, load_settings
 from tap_plugin.vuln_mosaic.sources import cvelist, epss, ghsa, kev, nvd, osv
 
+from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors.base import CollectorBase
+from tap_cares.collectors.config import CollectorConfig
 from tap_cares.collectors.readiness import (
     CollectorReadinessStatus,
     CollectorSelfTestResult,
@@ -57,6 +59,14 @@ class VulnMosaicRefreshError(RuntimeError):
 
 
 class VulnMosaicRefreshCollector(CollectorBase):
+    # No settings in a configuration and no secret: its mirror settings stay in the operator settings
+    # file, on purpose. Its plugin seeds its one configuration (grift/run-configuration.grift.json).
+    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    # One run at a time (req-tap-cares-runconfig-concurrency-1): overlapping runs would race the same
+    # grid writes. Across configurations is moot with one configuration, and declared all the same.
+    OVERLAP_WITHIN_CONFIGURATION = False
+    OVERLAP_ACROSS_CONFIGURATIONS = False
+
     def run(self) -> None:
         self.declare_no_surfaces()
         self.record_info(_SITE_STARTED, "RUN_STARTED", "Refreshing the local vulnerability datasets.")
@@ -106,7 +116,7 @@ class VulnMosaicRefreshCollector(CollectorBase):
             self.record_info(_SITE_SOURCE_OK, "SOURCE_REFRESHED", outcome.line(), message_data=data)
 
     @classmethod
-    def self_test(cls) -> CollectorSelfTestResult:
+    def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
         checks = []
         home = resolve_home()
         try:

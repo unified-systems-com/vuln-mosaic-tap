@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tap_plugin.vuln_mosaic import refresh as refresh_mod
+from tap_cares.tests.fakes import fake_config
 from tap_plugin.vuln_mosaic.locking import LockBusy, writer_lock
 from tap_plugin.vuln_mosaic.settings import parse_settings
 
@@ -109,12 +110,12 @@ def test_self_test_names_what_is_wrong(tmp_path, monkeypatch) -> None:  # refres
     (tmp_path / "h").mkdir()
     (tmp_path / "h" / "settings.json").write_text('{"sources": {"nope": {}}}')
     monkeypatch.setattr(mod.shutil, "which", lambda name: None)
-    result = mod.VulnMosaicRefreshCollector.self_test()
+    result = mod.VulnMosaicRefreshCollector.self_test(fake_config())
     codes = {c.code for c in result.checks if c.is_failure}
     assert {"SETTINGS_INVALID", "GIT_MISSING"} <= codes
     (tmp_path / "h").chmod(0o500)
     try:
-        locked = mod.VulnMosaicRefreshCollector.self_test()
+        locked = mod.VulnMosaicRefreshCollector.self_test(fake_config())
     finally:
         (tmp_path / "h").chmod(0o700)
     assert "HOME_UNWRITABLE" in {c.code for c in locked.checks if c.is_failure} or tmp_path.owner() == "root"
@@ -124,7 +125,7 @@ def test_manifest_declares_no_pages_panels_models_or_edges() -> None:  # nongoal
     manifest = tomllib.loads((PACKAGE / "tap-plugin.toml").read_text())
     for table in ("models", "edges", "pages", "panels"):
         assert table not in manifest
-    assert set(manifest["grift"]) == {"schedule"}
+    assert list(manifest["grift"]) == ["run_configuration", "schedule"]  # the configuration before its schedule
 
 
 def test_fips_declaration_present() -> None:  # fips-1
@@ -134,13 +135,15 @@ def test_fips_declaration_present() -> None:  # fips-1
     assert fips["status"] == "compatible" or fips.get("reason")
 
 
-def test_schedule_targets_the_collector_id() -> None:  # refresh-1 (the guard re-checks it on the stack)
-    import uuid
-
+def test_schedule_targets_the_seeded_configuration() -> None:  # refresh-1 (the guard re-checks it on the stack)
     doc = json.loads((PACKAGE / "grift" / "schedule.grift.json").read_text())
     edge = doc["batches"][0]["edges"][0]["edge"]
-    namespace = uuid.uuid5(uuid.NAMESPACE_DNS, "tap_cares.collector")
-    assert edge["to_entity_id"] == str(uuid.uuid5(namespace, "vuln_mosaic:refresh"))
+    seed = json.loads((PACKAGE / "grift" / "run-configuration.grift.json").read_text())["batches"][0]
+    (configuration,) = seed["nodes"]
+    (configures,) = seed["edges"]
+    assert configuration["node"]["configurability"] == "not_configurable" and configuration["node"]["settings"] == {}
+    assert configures["edge"]["to_key"] == {"entity_type": "collector", "key": {"collector_registry": "vuln_mosaic:refresh"}}
+    assert edge["to_entity_id"] == configuration["entity"]["entity_id"]
     assert doc["batches"][0]["nodes"][0]["node"]["cron_expression"] == "41 * * * *"
 
 

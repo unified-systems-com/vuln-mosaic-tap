@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.7.3" # x-release-please-version
-requires_tap = ">=0.4.9"  # GRIFT format "1" headers (spine_version, type_versions) are refused by the 0.3.1 schema; 0.4.9 is the floor for the fleet wave
+requires_tap = ">=0.6.0"  # the 0.6.0 reset (COMPAT_FLOOR); no migrations, so only the floor and the GRIFT record floors (spine 2, batch 2) move
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
 description = "Local copies of public vulnerability data — CVE records, CISA KEV, EPSS, NVD and OSV — kept as files and SQLite stores so a running instance makes no lookups at use time. Collects only; it never scans, matches or writes findings."
@@ -29,4 +29,6 @@ sha256 = "f62012cb9865bfe8968c8b72e820698c44b7fa14307d4823ec6c5877c2230955"
 # Seeded data this plugin ships: the schedule that fires the refresh collector. The
 # schedule-grift-targets guard verifies the SCHEDULED_TARGET edge resolves to the registered collector.
 [grift]
+# The collector's one not-configurable run configuration, before the schedule that targets it.
+run_configuration = "grift/run-configuration.grift.json"
 schedule = "grift/schedule.grift.json"
