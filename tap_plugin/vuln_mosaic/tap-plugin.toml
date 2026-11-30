@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.8.1" # x-release-please-version
+plugin_version = "0.9.0" # x-release-please-version
 requires_tap = ">=0.6.0"  # the 0.6.0 reset (COMPAT_FLOOR); no migrations, so only the floor and the GRIFT record floors (spine 2, batch 2) move
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
@@ -24,7 +24,7 @@ status = "compatible"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (empty) + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "6e899b14f5a97fca7377abb47e4f7f5e69fc1d32d6ec9e9fe0b8f366d047794d"
+sha256 = "92bea19b7302092c3d5ec5bfd6cf0f61dfa8630d12f0dc0abd4470ad4c0eb4fc"
 
 # No seeded data. The refresh collector is configurable (req-vuln-mosaic-enrich-10), so its configurations and
 # the schedules that target them are an operator's (req-tap-cares-runconfig-seed-guard-2), never this plugin's.
