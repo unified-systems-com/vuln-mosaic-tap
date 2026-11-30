@@ -8,7 +8,7 @@ the nodes, calls it, and writes the result in small atomic batches.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -134,8 +134,10 @@ def enrich_grid(
     execute: Execute | None = None,
     batch: Callable[..., Any] | None = None,
     facts: Callable[[str, Path | None], Any] = facts_for,
+    overwrite_sources: Collection[str],
 ) -> EnrichResult:
-    """Fill unobserved facts on existing vulnerability nodes; return what happened."""
+    """Fill unobserved facts on existing vulnerability nodes, and replace a CVSS group whose source is one of
+    ``overwrite_sources`` (the run configuration's, required: empty is fill-only); return what happened."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute
     if batch is None:
@@ -150,7 +152,11 @@ def enrich_grid(
             validate_vuln_id(node["vuln_id"])
         except ValueError:
             continue  # reported once by the id read; nothing is looked up for it
-        patch = plan_patch({name: node.get(name) for name in FIELDS}, facts(node["vuln_id"], home).values)
+        patch = plan_patch(
+            {name: node.get(name) for name in FIELDS},
+            facts(node["vuln_id"], home).values,
+            overwrite_sources=overwrite_sources,
+        )
         if not patch:
             out.unchanged += 1
             continue

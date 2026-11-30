@@ -8,8 +8,9 @@ never clean.
 
 from __future__ import annotations
 
+import functools
 import shutil
-from typing import Any
+from typing import Any, ClassVar
 
 from tap_plugin.vuln_mosaic.collectors.refresh.gridread import read_grid_ids
 from tap_plugin.vuln_mosaic.collectors.refresh.gridwrite import enrich_grid
@@ -20,7 +21,6 @@ from tap_plugin.vuln_mosaic.refresh import run_refresh
 from tap_plugin.vuln_mosaic.settings import SettingsError, load_settings
 from tap_plugin.vuln_mosaic.sources import cvelist, epss, ghsa, kev, nvd, osv
 
-from tap_cares import NOT_CONFIGURABLE
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.collectors.config import CollectorConfig
 from tap_cares.collectors.readiness import (
@@ -54,16 +54,42 @@ _HOSTS = {
 }
 
 
+#: The run configuration's schema (req-vuln-mosaic-enrich-10). Only the grid-write policy lives here; the dataset and
+#: mirror settings stay in the operator settings file (settings.py), because the lookups and panels read them too.
+REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
+    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v1.json",
+    "title": "vuln_mosaic refresh",
+    "description": "How the refresh writes what it holds onto the grid's vulnerability records.",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["cvss_overwrite_sources"],
+    "properties": {
+        "cvss_overwrite_sources": {
+            "type": "array",
+            "title": "CVSS sources to overwrite",
+            "description": "The cvss_source values (matched exactly, case-sensitively) whose CVSS score, vector and "
+            "version this collector replaces with the CVE record's primary metric when they differ, e.g. "
+            "\"Qualys knowledge base\", \"CNA\", \"CISA-ADP\". Empty: only empty CVSS fields are filled.",
+            "uniqueItems": True,
+            "items": {"type": "string", "minLength": 1},
+        },
+    },
+}
+
+
 class VulnMosaicRefreshError(RuntimeError):
     """The run finished with a failed or stale source; ``str(exc)`` names them."""
 
 
 class VulnMosaicRefreshCollector(CollectorBase):
-    # No settings in a configuration and no secret: its mirror settings stay in the operator settings
-    # file, on purpose. Its plugin seeds its one configuration (grift/run-configuration.grift.json).
-    RUN_CONFIGURATION = NOT_CONFIGURABLE
+    # Configurable (req-vuln-mosaic-enrich-10): the grid-write policy, every setting required, no secret. A
+    # configurable collector's configurations are an operator's (req-tap-cares-runconfig-seed-guard-2): the editor,
+    # the API or a boot profile `configurations` entry, never this plugin's seed. The dataset and mirror settings
+    # stay in the operator settings file.
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    CONFIG_SCHEMA: ClassVar[dict[str, Any]] = REFRESH_CONFIG_SCHEMA
     # One run at a time (req-tap-cares-runconfig-concurrency-1): overlapping runs would race the same
-    # grid writes. Across configurations is moot with one configuration, and declared all the same.
+    # grid writes, whichever configuration each runs.
     OVERLAP_WITHIN_CONFIGURATION = False
     OVERLAP_ACROSS_CONFIGURATIONS = False
 
@@ -71,7 +97,9 @@ class VulnMosaicRefreshCollector(CollectorBase):
         self.declare_no_surfaces()
         self.record_info(_SITE_STARTED, "RUN_STARTED", "Refreshing the local vulnerability datasets.")
         try:
-            report = run_refresh(grid_reader=read_grid_ids, grid_writer=enrich_grid)
+            sources = tuple(self.config.settings["cvss_overwrite_sources"])  # required by the schema
+            writer = functools.partial(enrich_grid, overwrite_sources=sources)
+            report = run_refresh(grid_reader=read_grid_ids, grid_writer=writer)
         except SettingsError as exc:
             self.summary = f"Settings invalid; no source was fetched: {exc}"[:400]
             self.record_error(_SITE_SETTINGS, "SETTINGS_INVALID", str(exc))

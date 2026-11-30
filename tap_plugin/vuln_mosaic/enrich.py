@@ -9,6 +9,10 @@ The rules, in one place:
 - A fact the node does not have yet (``None``) is filled. A fact the node has is left alone, whoever
   wrote it: another producer's value is not this plugin's to overwrite.
 - The CVSS fields are one group (they describe a single metric) and are written together or not at all.
+- The one configured exception: a CVSS group whose ``cvss_source`` is exactly one of the run
+  configuration's ``cvss_overwrite_sources`` is replaced by ours whenever ours differs. Ours is the
+  record's primary metric, whatever its version, and only a whole one (with its vector), as for a fill.
+  With no whole metric of ours the held group stays: our missing fact is no evidence against theirs.
 - KEV and EPSS change daily, so each is a group that is rewritten only when the local dataset is newer
   than the one the node's values came from, never because the values merely differ.
 - A KEV or EPSS dataset past its staleness limit, or never checked, adds nothing: "not listed" read from an
@@ -18,7 +22,7 @@ The rules, in one place:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -225,8 +229,28 @@ def _group_may_move(
     return all(current.get(name) is None for name in group)
 
 
-def plan_patch(current: Mapping[str, Any], facts: Mapping[str, Any]) -> dict[str, Any]:
-    """The fields to write onto a node whose present values are ``current``; empty when there is nothing to add."""
+def _cvss_overwrite(current: Mapping[str, Any], facts: Mapping[str, Any], overwrite_sources: Collection[str]) -> dict[str, Any]:
+    """Our whole CVSS group over a held one whose source is listed, when they differ; else nothing.
+
+    The match is exact and case-sensitive (`req-vuln-mosaic-enrich-8`). Ours must be whole, vector included, the
+    same test a fill applies (`-2`), so the written group is always one observation.
+    """
+    held = current.get("cvss_source")
+    if not isinstance(held, str) or held not in overwrite_sources:
+        return {}
+    if any(facts.get(name) is None for name in CVSS_GROUP):
+        return {}  # no whole metric of ours: the held one stays (`-9`)
+    ours = {name: facts[name] for name in CVSS_GROUP}
+    return ours if any(current.get(name) != value for name, value in ours.items()) else {}
+
+
+def plan_patch(
+    current: Mapping[str, Any], facts: Mapping[str, Any], *, overwrite_sources: Collection[str] = ()
+) -> dict[str, Any]:
+    """The fields to write onto a node whose present values are ``current``; empty when there is nothing to add.
+
+    ``overwrite_sources`` are the ``cvss_source`` values whose CVSS group ours may replace; empty keeps fill-only.
+    """
     patch: dict[str, Any] = {}
     for name in FIELDS:
         if name in _GROUPED or name not in facts or facts[name] is None:
@@ -235,6 +259,8 @@ def plan_patch(current: Mapping[str, Any], facts: Mapping[str, Any]) -> dict[str
             patch[name] = facts[name]
     if all(name in facts for name in CVSS_GROUP) and all(current.get(name) is None for name in CVSS_GROUP):
         patch.update({name: facts[name] for name in CVSS_GROUP if name in facts})
+    else:
+        patch.update(_cvss_overwrite(current, facts, overwrite_sources))
     if "kev" in facts and _group_may_move(current, KEV_GROUP, "kev_catalog_version", facts.get("kev_catalog_version"), _newer_version):
         group = {name: facts[name] for name in KEV_GROUP if name in facts}
         # The group is one observation of one catalog: a detail this catalog does not carry (a delisting,

@@ -143,6 +143,70 @@ def test_the_cvss_group_is_written_whole_or_not_at_all() -> None:  # enrich-2
     assert group == {"cvss_score": 7.5, "cvss_vector": "V", "cvss_version": "3.1", "cvss_source": "CNA"}
 
 
+QUALYS = {**dict.fromkeys(FIELDS), "cvss_score": 5.0, "cvss_vector": "Q", "cvss_version": "3", "cvss_source": "Qualys knowledge base"}
+LISTED = ("Qualys knowledge base", "CNA", "CISA-ADP")
+OURS = {k: FACTS[k] for k in ("cvss_score", "cvss_vector", "cvss_version", "cvss_source")}
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-8")
+def test_a_listed_source_is_overwritten_with_our_whole_group() -> None:
+    patch = plan_patch(QUALYS, FACTS, overwrite_sources=LISTED)
+    assert {k: patch[k] for k in OURS} == OURS
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-8")
+def test_an_unlisted_source_is_left_and_empty_list_is_fill_only() -> None:
+    assert not {k for k in plan_patch(QUALYS, FACTS, overwrite_sources=("CNA",)) if k.startswith("cvss")}
+    assert not {k for k in plan_patch(QUALYS, FACTS, overwrite_sources=()) if k.startswith("cvss")}
+    assert not {k for k in plan_patch(QUALYS, FACTS) if k.startswith("cvss")}, "the pure default is fill-only"
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-8")
+def test_the_match_is_exact_and_case_sensitive() -> None:
+    for near in ("qualys knowledge base", "Qualys knowledge base ", "Qualys"):
+        held = {**QUALYS, "cvss_source": near}
+        assert not {k for k in plan_patch(held, FACTS, overwrite_sources=LISTED) if k.startswith("cvss")}, near
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-8")
+def test_our_own_earlier_score_is_refreshed_and_an_identical_one_is_not_rewritten() -> None:
+    older = {**QUALYS, "cvss_score": 9.8, "cvss_vector": "OLD", "cvss_version": "3.0", "cvss_source": "CNA"}
+    patch = plan_patch(older, FACTS, overwrite_sources=LISTED)
+    assert {k: patch[k] for k in OURS} == OURS
+    same = {**QUALYS, **OURS}
+    assert not {k for k in plan_patch(same, FACTS, overwrite_sources=LISTED) if k.startswith("cvss")}
+    adp = {**QUALYS, "cvss_source": "CISA-ADP"}
+    assert plan_patch(adp, FACTS, overwrite_sources=LISTED)["cvss_source"] == "CNA", "the record's primary metric wins"
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-8")
+def test_ours_wins_whatever_its_version() -> None:
+    v4 = {**FACTS, "cvss_version": "4.0", "cvss_vector": "CVSS:4.0/AV:N", "cvss_score": 9.3}
+    assert plan_patch(QUALYS, v4, overwrite_sources=LISTED)["cvss_version"] == "4.0"
+    v2 = {**FACTS, "cvss_version": "2.0", "cvss_vector": "AV:N/AC:L", "cvss_score": 6.8}
+    assert plan_patch(QUALYS, v2, overwrite_sources=LISTED)["cvss_version"] == "2.0"
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-9")
+def test_with_no_whole_metric_of_ours_the_listed_score_stays() -> None:
+    no_score = {k: v for k, v in FACTS.items() if not k.startswith("cvss")}
+    assert not {k for k in plan_patch(QUALYS, no_score, overwrite_sources=LISTED) if k.startswith("cvss")}
+    no_vector = {k: v for k, v in FACTS.items() if k != "cvss_vector"}
+    assert not {k for k in plan_patch(QUALYS, no_vector, overwrite_sources=LISTED) if k.startswith("cvss")}
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-8")
+def test_the_grid_write_carries_the_overwrite(home) -> None:
+    grid = Grid([_row(1, **{k: QUALYS[k] for k in OURS})])
+    facts = lambda _id, _home: SimpleNamespace(values=dict(OURS))  # noqa: E731
+    out = run_write(grid, home, facts=facts, overwrite=LISTED)
+    assert out.patched == 1
+    (ops, _), = grid.batches
+    assert {k: ops[0].payload[k] for k in OURS} == OURS
+    untouched = Grid([_row(1, **{k: QUALYS[k] for k in OURS})])
+    assert run_write(untouched, home, facts=facts).patched == 0 and untouched.batches == []
+
+
 def test_kev_versions_compare_as_numbers_not_as_text() -> None:  # enrich-3
     held = {**EMPTY, "kev": True, "kev_catalog_version": "2026.9.1"}
     newer = {**FACTS, "kev_catalog_version": "2026.10.15"}
@@ -223,8 +287,10 @@ def _facts(_id, _home):
     return SimpleNamespace(values={"cwes": ["CWE-506"], "title": "T"})
 
 
-def run_write(grid, home, settings=None, facts=_facts):
-    return gridwrite.enrich_grid(parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, facts=facts)
+def run_write(grid, home, settings=None, facts=_facts, overwrite=()):
+    return gridwrite.enrich_grid(
+        parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, facts=facts, overwrite_sources=overwrite
+    )
 
 
 def test_only_nodes_with_something_to_add_are_patched_with_their_version(home) -> None:  # enrich-5
@@ -330,7 +396,12 @@ def test_the_grid_is_read_lazily_not_all_at_once(home, monkeypatch) -> None:  # 
         return grid.execute(query, inputs)
 
     out = gridwrite.enrich_grid(
-        parse_settings({"grid": {"enrich": {"max_nodes_per_run": 1}}}), home, execute=execute, batch=grid.batch, facts=_facts
+        parse_settings({"grid": {"enrich": {"max_nodes_per_run": 1}}}),
+        home,
+        execute=execute,
+        batch=grid.batch,
+        facts=_facts,
+        overwrite_sources=(),
     )
     assert out.patched == 1 and len(pages) == 1, "stopped at the bound without reading the rest of the grid"
 
@@ -351,7 +422,9 @@ def test_an_unreadable_type_is_named_and_nothing_is_written(home) -> None:  # en
     def execute(query, inputs):
         raise LookupError("unknown entity type")
 
-    out = gridwrite.enrich_grid(parse_settings({}), home, execute=execute, batch=lambda *a, **k: pytest.fail("wrote"))
+    out = gridwrite.enrich_grid(
+        parse_settings({}), home, execute=execute, batch=lambda *a, **k: pytest.fail("wrote"), overwrite_sources=()
+    )
     assert out.patched == 0 and out.problems and "LookupError" in out.problems[0]
     assert out.broken, "no configured type could be read: the run is not clean"
 
@@ -365,7 +438,7 @@ def test_one_unreadable_type_among_readable_ones_is_only_a_warning(home) -> None
         return grid.execute(query, inputs)
 
     settings = parse_settings({"grid": {"vulnerability_types": ["bad__type", "compliance_core__compliance_vulnerability"]}})
-    out = gridwrite.enrich_grid(settings, home, execute=execute, batch=grid.batch, facts=_facts)
+    out = gridwrite.enrich_grid(settings, home, execute=execute, batch=grid.batch, facts=_facts, overwrite_sources=())
     assert out.patched == 1 and out.problems and not out.broken
 
 
@@ -416,6 +489,7 @@ def test_a_broken_write_phase_fails_the_collector_job(monkeypatch) -> None:  # e
     instance = mod.VulnMosaicRefreshCollector.__new__(mod.VulnMosaicRefreshCollector)
     instance.results = {"info": [], "warn": [], "error": []}
     instance._produced_batches, instance._surfaces, instance._surfaces_declared, instance.summary = [], [], False, ""
+    instance.config = SimpleNamespace(settings={"cvss_overwrite_sources": []})
     with pytest.raises(mod.VulnMosaicRefreshError, match="grid write failed"):
         instance.run()
     assert any(e["message_code"] == "GRID_WRITE_FAILED" for e in instance.results["error"])

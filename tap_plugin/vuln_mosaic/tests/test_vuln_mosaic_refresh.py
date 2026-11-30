@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -91,16 +92,19 @@ def test_collector_lands_no_batch_and_fails_when_a_source_does(home, upstream, c
     seed_upstream(upstream)
     want(home, PUBLISHED_SSVC)
     report = run(home, upstream, clock, FakeOpener({KEV_URL: 503, EPSS_URL: (epss_body(), {})}))
-    monkeypatch.setattr(mod, "run_refresh", lambda **_: report)
+    seen: dict = {}
+    monkeypatch.setattr(mod, "run_refresh", lambda **kw: seen.update(kw) or report)
     instance = mod.VulnMosaicRefreshCollector.__new__(mod.VulnMosaicRefreshCollector)
     instance.results = {"info": [], "warn": [], "error": []}
     instance._produced_batches, instance._surfaces, instance._surfaces_declared, instance.summary = [], [], False, ""
+    instance.config = SimpleNamespace(settings={"cvss_overwrite_sources": ["CNA"]})
     with pytest.raises(mod.VulnMosaicRefreshError) as exc:
         instance.run()
     assert "kev" in str(exc.value) and instance.summary == report.summary()
     assert instance._produced_batches == [] and instance._surfaces_declared is True
     assert any(e["message_code"] == "SOURCE_FAILED" for e in instance.results["error"])
     assert any(e["message_code"] == "SOURCE_REFRESHED" for e in instance.results["info"])
+    assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",)}  # the configuration reaches the write (enrich-10)
 
 
 def test_self_test_names_what_is_wrong(tmp_path, monkeypatch) -> None:  # refresh-5
@@ -125,7 +129,7 @@ def test_manifest_declares_no_pages_panels_models_or_edges() -> None:  # nongoal
     manifest = tomllib.loads((PACKAGE / "tap-plugin.toml").read_text())
     for table in ("models", "edges", "pages", "panels"):
         assert table not in manifest
-    assert list(manifest["grift"]) == ["run_configuration", "schedule"]  # the configuration before its schedule
+    assert "grift" not in manifest  # configurable: its configurations and schedules are an operator's (enrich-10)
 
 
 def test_fips_declaration_present() -> None:  # fips-1
@@ -135,16 +139,19 @@ def test_fips_declaration_present() -> None:  # fips-1
     assert fips["status"] == "compatible" or fips.get("reason")
 
 
-def test_schedule_targets_the_seeded_configuration() -> None:  # refresh-1 (the guard re-checks it on the stack)
-    doc = json.loads((PACKAGE / "grift" / "schedule.grift.json").read_text())
-    edge = doc["batches"][0]["edges"][0]["edge"]
-    seed = json.loads((PACKAGE / "grift" / "run-configuration.grift.json").read_text())["batches"][0]
-    (configuration,) = seed["nodes"]
-    (configures,) = seed["edges"]
-    assert configuration["node"]["configurability"] == "not_configurable" and configuration["node"]["settings"] == {}
-    assert configures["edge"]["to_key"] == {"entity_type": "collector", "key": {"collector_registry": "vuln_mosaic:refresh"}}
-    assert edge["to_entity_id"] == configuration["entity"]["entity_id"]
-    assert doc["batches"][0]["nodes"][0]["node"]["cron_expression"] == "41 * * * *"
+@pytest.mark.spec("req-vuln-mosaic-enrich-10")
+def test_the_collector_is_configurable_and_the_list_is_required() -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh.collector import VulnMosaicRefreshCollector as cls
+
+    from tap_cares.run_configuration import check_declaration, validation_errors
+
+    declaration = check_declaration(cls)
+    assert declaration.configurable and declaration.schema_version == 1
+    assert validation_errors(declaration, {"cvss_overwrite_sources": []}) == []
+    assert validation_errors(declaration, {"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"]}) == []
+    for bad in ({}, {"cvss_overwrite_sources": ["CNA", "CNA"]}, {"cvss_overwrite_sources": [""]}, {"cvss_overwrite_sources": "CNA"}, {"cvss_overwrite_sources": [], "other": 1}):
+        assert validation_errors(declaration, bad), bad
+    assert not (PACKAGE / "grift").exists(), "no plugin seed for a configurable collector (seed-guard-2)"
 
 
 def test_corpus_covers_the_required_shapes() -> None:  # corpus-1
