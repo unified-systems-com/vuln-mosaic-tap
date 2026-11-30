@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.8.1" # x-release-please-version
+plugin_version = "0.9.0" # x-release-please-version
 requires_tap = ">=0.6.0"  # the 0.6.0 reset (COMPAT_FLOOR); no migrations, so only the floor and the GRIFT record floors (spine 2, batch 2) move
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"

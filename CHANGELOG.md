@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.8.1...v0.9.0) (2026-11-30)
+
+
+### Features
+
+* a configured list of CVSS sources the refresh may overwrite ([e08f90e](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/e08f90e066a9364384934931859748f8a9ef5dda))
+* a configured list of CVSS sources the refresh may overwrite ([c3b7f7f](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c3b7f7f968c52ec5a174c5abf92fd7597f6ff622))
+
+
+### Miscellaneous Chores
+
+* release 0.9.0 ([dca15a0](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/dca15a0d5cf37379c016335dde70e18eaeaefb1d))
+
 ## [0.8.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.8.0...v0.8.1) (2026-11-29)
 
 
