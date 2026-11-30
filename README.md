@@ -22,3 +22,13 @@ modules. It does not scan, match, or write findings.
 ## Standing it up
 
 Develop against a TAP session: `scripts/spawn-session.sh <label> --from 'git+https://github.com/unified-systems-com/vuln-mosaic-tap@<commit>#ci' --dev-plugins vuln_mosaic`, then run `pytest --pyargs tap_plugin.vuln_mosaic` inside the session's `web` container.
+
+## Configuring the refresh
+
+`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The one setting is required:
+
+```json
+{"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"]}
+```
+
+These are the `cvss_source` values (matched exactly) whose CVSS score, vector and version the refresh replaces with the CVE record's primary metric when they differ. `[]` keeps the old fill-only behaviour. Grids upgraded from v0.8.x still hold the old `not_configurable` configuration and its schedule: that configuration is refused at run start, so disable or retarget the old schedule (spec, `req-vuln-mosaic-refresh`).
