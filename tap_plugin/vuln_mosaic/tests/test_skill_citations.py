@@ -1,7 +1,8 @@
-"""The build-vulnerability-collector skill cites only sources it lists (its SOURCES.md rule).
+"""Every source the build-vulnerability-collector skill cites is listed in its SOURCES.md.
 
-SOURCES.md: "Every claim in SKILL.md cites an ID from this file." This test is that rule, so a claim
-whose source was never added, or a renamed ID, fails CI instead of reading as evidence.
+This is referential integrity only: a cited ID that was never added, or was renamed, fails CI instead
+of reading as evidence. It cannot tell whether a claim carries a citation at all; that half of
+SOURCES.md's rule ("every claim in SKILL.md cites an ID") stays with human review of each change.
 """
 
 import re
