@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import tomllib
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -86,25 +85,116 @@ def test_collector_registered_with_literal_scope() -> None:  # refresh-4
     assert 'scope="vuln_mosaic"' in source and 'key="refresh"' in source
 
 
-def test_collector_lands_no_batch_and_fails_when_a_source_does(home, upstream, clock, monkeypatch) -> None:  # refresh-2 (unit half)
+def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwrite=("CNA",), refresh=None):
+    """Run the collector the way core does, on a context core owns, and seal the report it built.
+
+    ``run_refresh`` is replaced by one returning ``report`` (or by ``refresh``); the settings file is
+    written under ``home``, which the collector resolves through VULN_MOSAIC_HOME.
+    """
+    from dataclasses import replace
+
+    from tap_cares.run_context import CollectionContext
+    from tap_cares.run_report import seal
+
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("VULN_MOSAIC_HOME", str(home))
+    if settings is not None:
+        (home / "settings.json").write_text(json.dumps(settings))
+    seen: dict = {}
+    monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or report))
+    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite)})
+    ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh")
+    raised = False
+    try:
+        mod.VulnMosaicRefreshCollector(config).run(ctx)
+    except mod.VulnMosaicRefreshError:
+        raised = True
+    return ctx, seal(ctx.report, raised=raised), seen
+
+
+def test_collector_lands_no_batch_and_a_failed_source_is_a_failed_scope(home, upstream, clock, monkeypatch) -> None:  # refresh-2, refresh-3 (unit half)
     from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
 
     seed_upstream(upstream)
     want(home, PUBLISHED_SSVC)
     report = run(home, upstream, clock, FakeOpener({KEV_URL: 503, EPSS_URL: (epss_body(), {})}))
-    seen: dict = {}
-    monkeypatch.setattr(mod, "run_refresh", lambda **kw: seen.update(kw) or report)
-    instance = mod.VulnMosaicRefreshCollector.__new__(mod.VulnMosaicRefreshCollector)
-    instance.results = {"info": [], "warn": [], "error": []}
-    instance._produced_batches, instance._surfaces, instance._surfaces_declared, instance.summary = [], [], False, ""
-    instance.config = SimpleNamespace(settings={"cvss_overwrite_sources": ["CNA"]})
-    with pytest.raises(mod.VulnMosaicRefreshError) as exc:
-        instance.run()
-    assert "kev" in str(exc.value) and instance.summary == report.summary()
-    assert instance._produced_batches == [] and instance._surfaces_declared is True
-    assert any(e["message_code"] == "SOURCE_FAILED" for e in instance.results["error"])
-    assert any(e["message_code"] == "SOURCE_REFRESHED" for e in instance.results["info"])
+    ctx, sealed, seen = collector_run(mod, monkeypatch, home, report)
+    assert ctx.produced_batches == [] and ctx.surfaces_declared is True and ctx.surfaces == []
+    by = {(s["kind"], s["key"]): s for s in sealed.report["scopes"]}
+    assert by[("source", "kev")]["status"] == "failed" and by[("source", "kev")]["reason"] == "source_failed"
+    assert by[("source", "cvelist")]["status"] == "complete" and by[("source", "epss")]["status"] == "complete"
+    assert by[("grid", "enrich")]["status"] == "failed"  # declared, never reported by this fake refresh: core fails it
+    assert sealed.report["scopes_declared"] == "declared"
+    assert (sealed.status, sealed.conclusion, sealed.conclusion_reason) == ("complete", "partial", "scope_partial")
+    assert "kev" in sealed.report["summary"] and ctx.report.summary == report.summary()
+    assert any(e["message_code"] == "SOURCE_FAILED" for e in ctx.report.entries("error"))
+    assert any(e["message_code"] == "SOURCE_REFRESHED" for e in ctx.report.entries("info"))
     assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",)}  # the configuration reaches the write (enrich-10)
+    assert seen["settings"].sources["kev"].enabled  # the settings the scopes were declared from are the ones run
+
+
+def test_a_clean_run_concludes_complete_with_a_scope_per_enabled_source(home, monkeypatch) -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+    from tap_plugin.vuln_mosaic.outcome import EnrichResult, RunReport, SourceOutcome
+
+    report = RunReport(
+        outcomes=[SourceOutcome("cvelist", stale=False), SourceOutcome("kev", stale=False), SourceOutcome("epss", stale=False)],
+        enrich=EnrichResult(patched=2, fields=5),
+        grid_ids=4,
+    )
+    _, sealed, _ = collector_run(mod, monkeypatch, home, report)
+    assert [(s["kind"], s["key"], s["status"]) for s in sealed.report["scopes"]] == [
+        ("source", "cvelist", "complete"), ("source", "kev", "complete"), ("source", "epss", "complete"), ("grid", "enrich", "complete"),
+    ]
+    assert (sealed.status, sealed.conclusion) == ("complete", "complete")
+    counts = sealed.report["counts"]["component"]
+    assert counts["nodes_patched"] == 2 and counts["grid_ids"] == 4 and counts["fields_written"] == 5
+
+
+def test_a_stale_source_is_a_partial_scope(home, monkeypatch) -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+    from tap_plugin.vuln_mosaic.outcome import RunReport, SourceOutcome
+
+    settings = {"grid": {"enabled": False}, "sources": {"cvelist": {"enabled": False}, "epss": {"enabled": False}}}
+    report = RunReport(outcomes=[SourceOutcome("kev", stale=True)])
+    _, sealed, _ = collector_run(mod, monkeypatch, home, report, settings=settings)
+    assert sealed.report["scopes"] == [{"kind": "source", "key": "kev", "status": "partial", "reason": "source_stale"}]
+    assert (sealed.conclusion, sealed.conclusion_reason) == ("partial", "scope_partial")
+    assert "stale: kev" in sealed.report["summary"]
+
+
+def test_nothing_enabled_declares_no_scopes(home, monkeypatch) -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+    from tap_plugin.vuln_mosaic.outcome import RunReport
+
+    settings = {"grid": {"enabled": False}, "sources": {n: {"enabled": False} for n in ("cvelist", "kev", "epss")}}
+    _, sealed, _ = collector_run(mod, monkeypatch, home, RunReport(), settings=settings)
+    assert sealed.report["scopes_declared"] == "none" and sealed.report["scopes"] == []
+    assert (sealed.status, sealed.conclusion) == ("complete", "complete")
+
+
+def test_a_busy_lock_attempts_no_scope_and_concludes_failed(home, monkeypatch) -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+
+    def busy(**_):
+        raise LockBusy("held")
+
+    ctx, sealed, _ = collector_run(mod, monkeypatch, home, refresh=busy)
+    assert {s["status"] for s in sealed.report["scopes"]} == {"not_attempted"}
+    assert {s["reason"] for s in sealed.report["scopes"]} == {"refresh_already_running"}
+    assert (sealed.conclusion, sealed.conclusion_reason) == ("failed", "refresh_already_running")
+    assert any(e["message_code"] == "REFRESH_ALREADY_RUNNING" for e in ctx.report.entries("error"))
+
+
+def test_invalid_settings_fail_the_run_before_any_scope(home, monkeypatch) -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+
+    calls: list[int] = []
+    ctx, sealed, _ = collector_run(mod, monkeypatch, home, settings={"sources": {"nope": {}}}, refresh=lambda **_: calls.append(1))
+    assert calls == [], "no source is fetched on invalid settings"
+    assert (sealed.status, sealed.conclusion, sealed.conclusion_reason) == ("failed", "failed", "error")
+    assert sealed.report["scopes_declared"] == "undeclared"
+    assert any(e["message_code"] == "SETTINGS_INVALID" for e in ctx.report.entries("error"))
 
 
 def test_self_test_names_what_is_wrong(tmp_path, monkeypatch) -> None:  # refresh-5

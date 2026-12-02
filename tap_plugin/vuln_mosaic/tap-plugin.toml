@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.9.0" # x-release-please-version
-requires_tap = ">=0.6.0"  # the 0.6.0 reset (COMPAT_FLOOR); no migrations, so only the floor and the GRIFT record floors (spine 2, batch 2) move
+requires_tap = ">=0.6.4"  # the refresh collector implements run(self, ctx) and reports only through the run report (declared scopes, per-scope terminal status), which first ship in 0.6.4 (tap#1459); 0.6.0 also reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
 description = "Local copies of public vulnerability data — CVE records, CISA KEV, EPSS, NVD and OSV — kept as files and SQLite stores so a running instance makes no lookups at use time. Collects only; it never scans, matches or writes findings."
