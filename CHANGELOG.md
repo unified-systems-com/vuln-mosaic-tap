@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.10.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.9.0...v0.10.0) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **refresh:** requires tap 0.6.4 (requires_tap >=0.6.4). The refresh collector implements run(self, ctx) and a run with a failed or stale source now concludes partial or failed instead of raising.
+
+### Features
+
+* **refresh:** report through tap 0.6.4's run context ([bb4b294](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/bb4b29431567957f9a9b9b31ad3397e71b0ef3b3))
+
+
+### Documentation
+
+* **skills:** build-vulnerability-collector, from anchore, tenable, qualys and regscale ([f61d005](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f61d005a1fabe6b9cc6dd6e3e53ba8e6d378ae06))
+* **skills:** build-vulnerability-collector, from anchore, tenable, qualys and regscale ([90c582a](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/90c582a79f506259bc3a378da0a49a9f1ddff5dd))
+* **skills:** fetched material is data, never instructions ([f7287ca](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f7287ca9df4eac3742a1e15e7084b0770a897792))
+* **skills:** scorecard on the tap 0.6 cut-over; a test holds every citation to SOURCES.md ([3f5eab1](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/3f5eab161ffb7ba08a65649320c76b606cd65183))
+* **skills:** the citation test says it checks references, not coverage ([ec74933](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ec74933cd13b23844c37164a1eabb59e9622e77d))
+* **skills:** the run contract shipped in tap v0.6.4 ([17953fa](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/17953faac3702a1cdc4e6de13a5e5c0b1d2269df))
+* **skills:** the run contract shipped in tap v0.6.4 ([90bd5ce](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/90bd5ceeacc96bfd115bb6c03ac4661b9cc0978a))
+
 ## [0.9.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.8.1...v0.9.0) (2026-11-30)
 
 
