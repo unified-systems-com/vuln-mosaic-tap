@@ -480,19 +480,19 @@ def test_a_write_phase_that_fails_outright_makes_the_run_not_clean(home, upstrea
     assert not report.clean and report.failed_sources == [] and "grid write failed" in report.summary()
 
 
-def test_a_broken_write_phase_fails_the_collector_job(monkeypatch) -> None:  # enrich-7
+def test_a_broken_write_phase_fails_the_grid_scope(home, monkeypatch) -> None:  # enrich-7
     from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
     from tap_plugin.vuln_mosaic.outcome import RunReport
 
+    from .test_vuln_mosaic_refresh import collector_run
+
+    settings = {"sources": {n: {"enabled": False} for n in ("cvelist", "kev", "epss")}}
     report = RunReport(enrich=EnrichResult(raised=True, problems=["grid write: RuntimeError: no"]))
-    monkeypatch.setattr(mod, "run_refresh", lambda **_: report)
-    instance = mod.VulnMosaicRefreshCollector.__new__(mod.VulnMosaicRefreshCollector)
-    instance.results = {"info": [], "warn": [], "error": []}
-    instance._produced_batches, instance._surfaces, instance._surfaces_declared, instance.summary = [], [], False, ""
-    instance.config = SimpleNamespace(settings={"cvss_overwrite_sources": []})
-    with pytest.raises(mod.VulnMosaicRefreshError, match="grid write failed"):
-        instance.run()
-    assert any(e["message_code"] == "GRID_WRITE_FAILED" for e in instance.results["error"])
+    ctx, sealed, _ = collector_run(mod, monkeypatch, home, report, settings=settings, overwrite=())
+    assert sealed.report["scopes"] == [{"kind": "grid", "key": "enrich", "status": "failed", "reason": "grid_write_failed"}]
+    assert (sealed.conclusion, sealed.conclusion_reason) == ("failed", "scope_failed")
+    assert "grid write failed" in sealed.report["summary"]
+    assert any(e["message_code"] == "GRID_WRITE_FAILED" for e in ctx.report.entries("error"))
 
 
 def test_a_newer_epss_score_without_a_percentile_is_not_written_as_a_mixed_group(home) -> None:  # enrich-3

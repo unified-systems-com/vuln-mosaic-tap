@@ -25,8 +25,9 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    # Pinned to tap v0.6.0 (9006ac12), the manifest floor (COMPAT_FLOOR).
-    # Renovate does not track this pin; move it with the floor.
-    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@4c715006f3a71a2442d68705e689978eed1760d7
+    # Pinned to tap v0.6.4 (85577c0c), the manifest floor (COMPAT_FLOOR): the refresh collector
+    # implements run(self, ctx) and reports through the run report, which first ship in 0.6.4
+    # (tap#1459). Renovate does not track this pin; move it with the floor.
+    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@85577c0c3b2414da843ea72e54834b2ba097ef45
     with:
       plugin_slug: vuln_mosaic
