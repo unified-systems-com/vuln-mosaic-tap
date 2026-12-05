@@ -28,6 +28,6 @@ jobs:
     # Pinned to tap v0.6.4 (85577c0c), the manifest floor (COMPAT_FLOOR): the refresh collector
     # implements run(self, ctx) and reports through the run report, which first ship in 0.6.4
     # (tap#1459). Renovate does not track this pin; move it with the floor.
-    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@85577c0c3b2414da843ea72e54834b2ba097ef45
+    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@273154773517dd53d7d3f43dafee332b38acb4b5
     with:
       plugin_slug: vuln_mosaic
