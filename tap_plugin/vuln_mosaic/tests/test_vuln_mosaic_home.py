@@ -18,7 +18,8 @@ PACKAGE = Path(__file__).resolve().parents[1]
 
 def test_it_is_the_directory_core_provisioned_under_its_root(data_home, settings) -> None:  # data-home-2
     assert resolve_home() == data_home == (Path(settings.TAP_PLUGIN_DATA_ROOT) / SLUG).resolve()
-    assert resolve_home() == resolve_home()  # one canonical spelling, which SQLite needs
+    first, second = resolve_home(), resolve_home()
+    assert first == second  # one canonical spelling, which SQLite needs
 
 
 def test_an_explicit_home_is_used_as_given_and_core_is_not_asked(tmp_path, settings) -> None:  # data-home-2

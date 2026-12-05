@@ -480,7 +480,7 @@ def test_a_write_phase_that_fails_outright_makes_the_run_not_clean(home, upstrea
     assert not report.clean and report.failed_sources == [] and "grid write failed" in report.summary()
 
 
-def test_a_broken_write_phase_fails_the_grid_scope(home, monkeypatch) -> None:  # enrich-7
+def test_a_broken_write_phase_fails_the_grid_scope(data_home, monkeypatch) -> None:  # enrich-7
     from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
     from tap_plugin.vuln_mosaic.outcome import RunReport
 
@@ -488,7 +488,7 @@ def test_a_broken_write_phase_fails_the_grid_scope(home, monkeypatch) -> None:  
 
     settings = {"sources": {n: {"enabled": False} for n in ("cvelist", "kev", "epss")}}
     report = RunReport(enrich=EnrichResult(raised=True, problems=["grid write: RuntimeError: no"]))
-    ctx, sealed, _ = collector_run(mod, monkeypatch, home, report, settings=settings, overwrite=())
+    ctx, sealed, _ = collector_run(mod, monkeypatch, data_home, report, settings=settings, overwrite=())
     assert sealed.report["scopes"] == [{"kind": "grid", "key": "enrich", "status": "failed", "reason": "grid_write_failed"}]
     assert (sealed.conclusion, sealed.conclusion_reason) == ("failed", "scope_failed")
     assert "grid write failed" in sealed.report["summary"]
