@@ -20,6 +20,12 @@ from .test_vuln_mosaic_files_sources import EPSS_URL, KEV_URL, epss_body, kev_bo
 PACKAGE = Path(refresh_mod.__file__).parent
 
 
+@pytest.fixture
+def home(data_home):
+    """The collector takes no directory: it asks core for the plugin's data directory (req-vuln-mosaic-data-home)."""
+    return data_home
+
+
 def run(home, upstream, clock, opener, settings=None, ghsa_upstream=None):
     from tap_plugin.vuln_mosaic.gitops import Git
 
@@ -89,15 +95,13 @@ def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwri
     """Run the collector the way core does, on a context core owns, and seal the report it built.
 
     ``run_refresh`` is replaced by one returning ``report`` (or by ``refresh``); the settings file is
-    written under ``home``, which the collector resolves through VULN_MOSAIC_HOME.
+    written under ``home``, the plugin's data directory, which the collector gets from core's accessor.
     """
     from dataclasses import replace
 
     from tap_cares.run_context import CollectionContext
     from tap_cares.run_report import seal
 
-    home.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("VULN_MOSAIC_HOME", str(home))
     if settings is not None:
         (home / "settings.json").write_text(json.dumps(settings))
     seen: dict = {}
@@ -197,22 +201,54 @@ def test_invalid_settings_fail_the_run_before_any_scope(home, monkeypatch) -> No
     assert any(e["message_code"] == "SETTINGS_INVALID" for e in ctx.report.entries("error"))
 
 
-def test_self_test_names_what_is_wrong(tmp_path, monkeypatch) -> None:  # refresh-5
+def test_self_test_names_what_is_wrong(home, monkeypatch) -> None:  # refresh-5
     from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
 
-    monkeypatch.setenv("VULN_MOSAIC_HOME", str(tmp_path / "h"))
-    (tmp_path / "h").mkdir()
-    (tmp_path / "h" / "settings.json").write_text('{"sources": {"nope": {}}}')
+    (home / "settings.json").write_text('{"sources": {"nope": {}}}')
     monkeypatch.setattr(mod.shutil, "which", lambda name: None)
     result = mod.VulnMosaicRefreshCollector.self_test(fake_config())
     codes = {c.code for c in result.checks if c.is_failure}
     assert {"SETTINGS_INVALID", "GIT_MISSING"} <= codes
-    (tmp_path / "h").chmod(0o500)
+    home.chmod(0o500)
     try:
         locked = mod.VulnMosaicRefreshCollector.self_test(fake_config())
     finally:
-        (tmp_path / "h").chmod(0o700)
-    assert "HOME_UNWRITABLE" in {c.code for c in locked.checks if c.is_failure} or tmp_path.owner() == "root"
+        home.chmod(0o700)
+    assert "HOME_UNWRITABLE" in {c.code for c in locked.checks if c.is_failure} or home.owner() == "root"
+
+
+def test_self_test_names_a_directory_core_has_not_provisioned(home) -> None:  # data-home-4
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+
+    home.rmdir()
+    failed = {c.code for c in mod.VulnMosaicRefreshCollector.self_test(fake_config()).checks if c.is_failure}
+    assert "HOME_UNAVAILABLE" in failed and "SETTINGS_INVALID" not in failed
+    assert not home.exists()  # the self-test does not create what core provisions
+
+
+def test_an_unprovisioned_directory_fails_the_run_before_any_scope(home, monkeypatch) -> None:  # data-home-4
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+
+    home.rmdir()
+    calls: list[int] = []
+    ctx, sealed, _ = collector_run(mod, monkeypatch, home, refresh=lambda **_: calls.append(1))
+    assert calls == [], "no source is fetched without the directory"
+    assert (sealed.status, sealed.conclusion, sealed.conclusion_reason) == ("failed", "failed", "error")
+    assert sealed.report["scopes_declared"] == "undeclared"
+    assert any(e["message_code"] == "HOME_UNAVAILABLE" for e in ctx.report.entries("error"))
+    assert not home.exists()
+
+
+def test_a_refresh_leaves_no_executable_file_in_the_directory(home, upstream, clock) -> None:  # data-home-3
+    # The manifest declares no `executes`, so the plugin marks nothing executable; git's default template would
+    # (its sample hooks), which is why the repositories are created from an empty one.
+    seed_upstream(upstream)
+    want(home, PUBLISHED_SSVC)
+    report = run(home, upstream, clock, FakeOpener({KEV_URL: (kev_body(), {}), EPSS_URL: (epss_body(), {})}))
+    assert report.clean, report.summary()
+    assert (home / "git" / "cvelistV5.git" / "HEAD").is_file()
+    executable = [p for p in home.rglob("*") if p.is_file() and not p.is_symlink() and p.stat().st_mode & 0o111]
+    assert executable == []
 
 
 def test_manifest_declares_no_pages_panels_models_or_edges() -> None:  # nongoals-2

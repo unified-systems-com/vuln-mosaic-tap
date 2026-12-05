@@ -1,6 +1,6 @@
 """VulnMosaicRefreshCollector: keep the local vulnerability datasets current (req-vuln-mosaic-refresh).
 
-Registered as ``vuln_mosaic:refresh``. It writes the stores under the vuln_mosaic home and lands NO
+Registered as ``vuln_mosaic:refresh``. It writes the stores under the plugin's data directory and lands NO
 GRIFT batch. It reports only through the run context core hands to ``run(self, ctx)`` (tap 0.6.4,
 req-tap-cares-run-report): one scope per enabled source plus the grid write, each with its terminal
 status, and each source's outcome as a diagnostic. A run in which any source failed or is stale
@@ -32,6 +32,7 @@ from tap_cares.collectors.readiness import (
     check_skip,
 )
 from tap_cares.run_report import Scope
+from tap_plugins import PluginDataDirectoryError
 
 if TYPE_CHECKING:
     from tap_cares.run_context import CollectionContext
@@ -42,6 +43,7 @@ _SITE_SOURCE_OK = "db95"
 _SITE_SOURCE_STALE = "f009"
 _SITE_SOURCE_FAILED = "e326"
 _SITE_SETTINGS = "5431"
+_SITE_HOME = "7c0e"
 _SITE_BUSY = "c2f7"
 _SITE_WANTED_PROBLEM = "5f67"
 _SITE_FINISHED = "f2d3"
@@ -114,6 +116,11 @@ class VulnMosaicRefreshCollector(CollectorBase):
         ctx.report.info(_SITE_STARTED, "RUN_STARTED", "Refreshing the local vulnerability datasets.")
         try:
             settings = load_settings()
+        except PluginDataDirectoryError as exc:
+            # Core hands the directory out and provisions it at boot; this plugin never creates it (req-vuln-mosaic-data-home).
+            ctx.report.set_summary(f"The plugin data directory is not available; no source was fetched: {exc}"[:400])
+            ctx.report.error(_SITE_HOME, "HOME_UNAVAILABLE", str(exc))
+            raise VulnMosaicRefreshError(ctx.report.summary) from None
         except SettingsError as exc:
             ctx.report.set_summary(f"Settings invalid; no source was fetched: {exc}"[:400])
             ctx.report.error(_SITE_SETTINGS, "SETTINGS_INVALID", str(exc))
@@ -164,23 +171,29 @@ class VulnMosaicRefreshCollector(CollectorBase):
     @classmethod
     def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
         checks = []
-        home = resolve_home()
+        home = None
         try:
-            home.mkdir(parents=True, exist_ok=True)
+            # Core provisions the directory at boot; the accessor creates nothing, so a missing one is reported here.
+            home = resolve_home()
             probe = home / ".self-test"
             probe.write_text("ok")
             probe.unlink()
             checks.append(check_pass("HOME_WRITABLE", f"{home} is writable."))
+        except PluginDataDirectoryError as exc:
+            checks.append(
+                check_fail("HOME_UNAVAILABLE", f"the plugin data directory is not available: {exc}", readiness_status=CollectorReadinessStatus.MISCONFIGURED)
+            )
         except OSError as exc:
             checks.append(
                 check_fail("HOME_UNWRITABLE", f"{home} is not writable: {exc}", readiness_status=CollectorReadinessStatus.MISCONFIGURED)
             )
         settings = None
-        try:
-            settings = load_settings(home)
-            checks.append(check_pass("SETTINGS_VALID", "settings.json is valid (or absent: defaults apply)."))
-        except SettingsError as exc:
-            checks.append(check_fail("SETTINGS_INVALID", str(exc), readiness_status=CollectorReadinessStatus.MISCONFIGURED))
+        if home is not None:
+            try:
+                settings = load_settings(home)
+                checks.append(check_pass("SETTINGS_VALID", "settings.json is valid (or absent: defaults apply)."))
+            except SettingsError as exc:
+                checks.append(check_fail("SETTINGS_INVALID", str(exc), readiness_status=CollectorReadinessStatus.MISCONFIGURED))
         if shutil.which("git"):
             checks.append(check_pass("GIT_PRESENT", "git is on PATH."))
         else:

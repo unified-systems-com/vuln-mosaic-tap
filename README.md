@@ -31,6 +31,14 @@ by path. Lessons from each use are appended to its `LESSONS.md` by PR.
 
 Develop against a TAP session: `scripts/spawn-session.sh <label> --from 'git+https://github.com/unified-systems-com/vuln-mosaic-tap@<commit>#ci' --dev-plugins vuln_mosaic`, then run `pytest --pyargs tap_plugin.vuln_mosaic` inside the session's `web` container.
 
+## Where it keeps things
+
+The stores, the clones, the whole-file datasets, `settings.json` and the wanted lists live in the plugin's data
+directory, which core owns (`[data_directory]` in the manifest, `req-vuln-mosaic-data-home`). It is declared
+`durability = "state"` because of the settings and the lists, so the instance must have a plugin data volume
+(`TAP_PLUGIN_DATA_ROOT`; TAP's own compose files enable one) or boot refuses, naming this plugin. There is no
+`VULN_MOSAIC_HOME` any more.
+
 ## Runs and their report (tap 0.6.4 on)
 
 The refresh implements `run(self, ctx)` and reports only through the run report: one scope per enabled source (`source:cvelist`, `source:kev`, ...) and `grid:enrich` when the grid write is on, each with its own terminal status. A failed source is a failed scope and a stale one a partial scope, so a run with either concludes `partial` or `failed`, never `complete`. This needs tap 0.6.4 (`requires_tap = ">=0.6.4"`); v0.9.0 and earlier call `run(self)` and fail every run on 0.6.4.
