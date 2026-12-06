@@ -80,6 +80,28 @@ def home(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
+def data_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings) -> Path:  # type: ignore[no-untyped-def]
+    """This plugin's data directory on a temporary plugin data volume, as core's accessor hands it out.
+
+    For the tests that reach the directory the way the running plugin does, with no ``home`` argument. Core's root
+    is an ordinary setting, overridden here with a temporary directory, and the device comparison in the mount test
+    is the one seam a test replaces (tap's spec-tap-plugin-data-directory.md, "The Accessor"): a temporary directory
+    is on the same device as ``/`` and would otherwise read as unmounted. The accessor creates nothing, so the
+    directory is made here the way boot provisions it, mode 0700.
+    """
+    from tap import volume_mount
+
+    from tap_plugin.vuln_mosaic.home import SLUG
+
+    root = tmp_path / "plugin-data"
+    directory = root / SLUG
+    directory.mkdir(parents=True, mode=0o700)
+    settings.TAP_PLUGIN_DATA_ROOT = str(root)
+    monkeypatch.setattr(volume_mount, "root_device", lambda: -1)
+    return directory.resolve()
+
+
+@pytest.fixture
 def clock() -> Callable[[], datetime]:
     return lambda: datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 

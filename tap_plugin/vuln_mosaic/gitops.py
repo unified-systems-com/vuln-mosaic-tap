@@ -153,7 +153,10 @@ class Git:
             return
         self.repo.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(  # noqa: S603
-            ["git", "init", "-q", "--bare", str(self.repo)],
+            # An empty template: git's default one copies sample hooks carrying the executable bit, and this
+            # plugin declares no `executes`, so it marks no file in its data directory executable
+            # (req-vuln-mosaic-data-home-3). Hooks are off in any case (core.hooksPath above).
+            ["git", "init", "-q", "--bare", "--template=", str(self.repo)],
             env=self._env(), check=True, capture_output=True, timeout=60,
         )
         self.run("remote", "add", "origin", self.remote)

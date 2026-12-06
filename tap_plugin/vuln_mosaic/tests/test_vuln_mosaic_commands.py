@@ -12,8 +12,13 @@ from tap_plugin.vuln_mosaic import lookup
 from tap_plugin.vuln_mosaic.wanted import scan_wanted_files
 
 
+@pytest.fixture
+def home(data_home):
+    """The commands take no directory: they ask core for the plugin's data directory (req-vuln-mosaic-data-home)."""
+    return data_home
+
+
 def test_want_writes_a_valid_consumer_file(home, monkeypatch, tmp_path, capsys) -> None:
-    monkeypatch.setenv("VULN_MOSAIC_HOME", str(home))
     listing = tmp_path / "ids.txt"
     listing.write_text("CVE-2021-44228\nCVE-2022-0001\n\nnot-an-id\nCVE-2021-44228\n")
     call_command("vuln_mosaic_want", "rampart_20x_playground", "CVE-2023-4863", "--from-file", str(listing))
@@ -28,14 +33,12 @@ def test_want_writes_a_valid_consumer_file(home, monkeypatch, tmp_path, capsys) 
 
 @pytest.mark.parametrize("consumer", ["../x", "A B", "", "9lives"])
 def test_want_refuses_bad_consumer_names(home, monkeypatch, consumer) -> None:
-    monkeypatch.setenv("VULN_MOSAIC_HOME", str(home))
     with pytest.raises(CommandError):
         call_command("vuln_mosaic_want", consumer, "CVE-2021-44228")
     assert not (home / "wanted").exists()
 
 
 def test_want_refuses_when_no_id_is_valid(home, monkeypatch) -> None:
-    monkeypatch.setenv("VULN_MOSAIC_HOME", str(home))
     with pytest.raises(CommandError):
         call_command("vuln_mosaic_want", "demo", "nope")
 
@@ -55,6 +58,14 @@ def test_refresh_command_prints_outcomes_and_fails_when_not_clean(home, monkeypa
 
 
 def test_the_cli_path_feeds_the_read_function(home, monkeypatch) -> None:
-    monkeypatch.setenv("VULN_MOSAIC_HOME", str(home))
     call_command("vuln_mosaic_want", "demo", "CVE-2022-0001")
     assert lookup.get_cve("CVE-2022-0777", home=home).state == lookup.NOT_FETCHED
+
+
+def test_the_commands_refuse_a_directory_core_has_not_provisioned(home) -> None:  # data-home-4
+    home.rmdir()
+    with pytest.raises(CommandError, match="has not been provisioned"):
+        call_command("vuln_mosaic_want", "demo", "CVE-2022-0001")
+    with pytest.raises(CommandError, match="has not been provisioned"):
+        call_command("vuln_mosaic_refresh")
+    assert not home.exists()  # neither command creates what core provisions

@@ -12,6 +12,28 @@ description = "Local copies of public vulnerability data — CVE records, CISA K
 # installed is named in the run record and skipped, so this is not a dependency.
 depends_on = []
 
+# The plugin's working directory, owned and provisioned by core (tap's spec-tap-plugin-data-directory.md;
+# req-vuln-mosaic-data-home). The plugin asks tap_plugins.data_dir("vuln_mosaic") for the path and keeps no
+# variable or default of its own.
+#   durability: "state", not "cache". The stores, the git clones and the whole-file datasets can all be fetched
+#     again, but the directory also holds what nothing can re-create: the operator's settings.json, the consumers'
+#     wanted lists (wanted/<consumer>.json) and the ids queued by a missed read (the stores' `wanted` table and
+#     spool/). Core's rule is that a directory holding both is "state". The cost: an instance with no plugin data
+#     volume refuses to boot with this plugin installed.
+#   max_bytes: 12 GiB, the size with every source on and every OSV ecosystem held. Measured 2026-12-05 from the
+#     bucket's own Content-Length headers: the 48 `all.zip` files of ecosystems.txt total 3,645,787,854 bytes, the
+#     largest (Chainguard) 1,283,588,570. Two builds of each are kept and one is staged at a time, so OSV peaks at
+#     2 x 3.65 GB + 1.28 GB = 8.6 GB. The rest: cvelist in full mode about 0.7 GB (the spec's inference), the two
+#     blobless clones 11 MB and 48 MB before the blobs of wanted records, KEV 1.7 MB and EPSS 2.9 MB a build. That
+#     is about 9.4 GB; 12 GiB leaves room for growth. The default settings (wanted-mode cvelist, KEV, EPSS) hold
+#     tens of megabytes. Core records and reports the figure; nothing enforces it.
+#   executes: not declared. The plugin runs the image's git, never a program from this directory, and marks no
+#     file in it executable.
+[data_directory]
+purpose = "Local copies of public vulnerability datasets (SQLite stores, git clones, whole files), the operator's settings.json and the wanted-id lists."
+durability = "state"
+max_bytes = 12884901888
+
 # The author's DECLARED crypto posture (req-vuln-mosaic-fips). HTTPS and digests use the standard
 # library, which resolves to the image's OpenSSL. The `git` subprocess does its own TLS through
 # libcurl: observed 2026-10-19 in the tap-web image, git 2.56.0 reports "OpenSSL: OpenSSL 4.0.3" and

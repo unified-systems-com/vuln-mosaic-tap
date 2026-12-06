@@ -3,6 +3,9 @@
 The consumer file is plain data in <home>/wanted/<consumer>.json. This command validates the consumer
 name and every id, then writes the file atomically, replacing that consumer's earlier list. It touches
 no other consumer's file and makes no network call.
+
+This command is how a list reaches the directory: it runs as this plugin, which is the only writer of its own
+data directory (tap's req-tap-plugin-datadir-sharing). Another plugin does not write the file itself.
 """
 
 from __future__ import annotations
@@ -16,6 +19,8 @@ from django.core.management.base import BaseCommand, CommandError
 from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.ids import validate_vuln_id
 from tap_plugin.vuln_mosaic.wanted import CONSUMER_FILE_RE
+
+from tap_plugins import PluginDataDirectoryError
 
 
 class Command(BaseCommand):
@@ -45,7 +50,10 @@ class Command(BaseCommand):
                 ids.append(vuln_id)
         if not ids:
             raise CommandError("no valid CVE or GHSA ids given")
-        wanted = resolve_home() / "wanted"
+        try:
+            wanted = resolve_home() / "wanted"
+        except PluginDataDirectoryError as exc:
+            raise CommandError(f"the plugin data directory is not available: {exc}") from None
         wanted.mkdir(parents=True, exist_ok=True)
         target = wanted / f"{consumer}.json"
         tmp = wanted / f".{consumer}.{os.getpid()}.tmp"

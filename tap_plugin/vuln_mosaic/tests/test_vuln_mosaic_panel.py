@@ -28,9 +28,8 @@ GHSA = "GHSA-jfh8-c2jp-5v3q"
 
 
 @pytest.fixture
-def vm_home(home, monkeypatch):
-    monkeypatch.setenv("VULN_MOSAIC_HOME", str(home))
-    return home
+def vm_home(data_home):
+    return data_home
 
 
 def render(query: str = "", config: dict | None = None) -> tuple[dict, str]:
