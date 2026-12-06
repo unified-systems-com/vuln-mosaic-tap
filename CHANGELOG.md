@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.11.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.10.0...v0.11.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **home:** VULN_MOSAIC_HOME is no longer read, and the plugin's data directory is declared "state": an instance with no plugin data volume (TAP_PLUGIN_DATA_ROOT unset) refuses to boot while vuln_mosaic is installed. Nothing is carried over from the old home; the first refresh bootstraps the new directory.
+
+### Features
+
+* **home:** keep the stores in core's plugin data directory ([66096c9](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/66096c941ec2534c197e83b10b8baa6aa5ef94b9))
+
+
+### Bug Fixes
+
+* **tests:** give the enrich test the accessor's directory; compare two calls through names ([4401865](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/4401865181f184544c26db85b88ed0ed1641a34a))
+
+
+### Documentation
+
+* a vendor-documented bound also cuts traceably; keep secrets out of cut warnings ([58efee8](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/58efee84136c1b10be089f4d4b0111b136de5e0f))
+* column lengths only on vendor evidence (build-vulnerability-collector) ([27c90bd](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/27c90bd63754473cdc6b060a91381a0a75261576))
+* column lengths only on vendor evidence (build-vulnerability-collector) ([28f20df](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/28f20df72249f8ad3c625a7a6d011e83e6b7de6c))
+* qualify the 64-bit cut digest as honest-value separation only ([3b0c605](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/3b0c6054c5ac69a78635b2c72633b9d414eb52fc))
+* separate a resource ceiling from a vendor length ([8ee59d5](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8ee59d5b0af2cfe8ba26059dbdce7c22a6802f14))
+* **skills:** layering cost was noise; profile by phase, run twice ([491d867](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/491d867cc75be038285b0ebb6aa56bd912a5ce44))
+* **skills:** one layered run doesn't settle layering's cost ([ee92dae](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ee92daef7fe19ef81f0fd21a90f57c9e6c0b9b87))
+* **skills:** plan batches from a profile, before a big load fails ([c35edf2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c35edf2abcad1a49276552c0f3338c219ce5b565))
+* **skills:** plan batches from a profile, before a big load fails ([2e0d9e7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/2e0d9e735a3b028e793650d41cc35b373c6bfb25))
+* **skills:** the 8 GB failure was observed, not a measured peak ([c8dbbc0](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c8dbbc0e4afa8221985c70ccfd2e4c52e687fbef))
+* **skills:** the profile explains about 3 GB of the 8 GB failure ([8e1fa3c](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8e1fa3cd93c9de3389577b13f464312474569d94))
+
 ## [0.10.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.9.0...v0.10.0) (2026-12-02)
 
 

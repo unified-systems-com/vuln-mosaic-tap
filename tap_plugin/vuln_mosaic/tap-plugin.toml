@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.10.0" # x-release-please-version
+plugin_version = "0.11.0" # x-release-please-version
 requires_tap = ">=0.6.4"  # the refresh collector implements run(self, ctx) and reports only through the run report (declared scopes, per-scope terminal status), which first ship in 0.6.4 (tap#1459); 0.6.0 also reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
