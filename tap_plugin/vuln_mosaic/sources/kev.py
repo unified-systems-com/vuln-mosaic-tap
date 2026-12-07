@@ -24,8 +24,7 @@ def refresh(ctx: RunContext) -> SourceOutcome:
     now = to_iso(ctx.now())
     installed = files.read_facts(ctx.home, SOURCE)
     mirror_dir = ctx.settings.mirror.get(SOURCE)
-    staging = files.new_staging(ctx.home, SOURCE, "incoming")
-    try:
+    with files.stage(ctx.home) as staging:
         target = staging / ARTIFACT
         if mirror_dir:
             artifact = load_artifact(mirror_dir, SOURCE, installed.checked_at, ctx.now())
@@ -36,7 +35,6 @@ def refresh(ctx: RunContext) -> SourceOutcome:
             checked_at = now
         catalog = check_kev(target.read_bytes(), installed.source_version, ctx.now())
         if installed.source_version == catalog.catalog_version:
-            files.discard(staging)
             files.touch_checked(ctx.home, SOURCE, checked_at)
             outcome.notes.append("catalog unchanged; checked_at advanced")
         else:
@@ -46,9 +44,6 @@ def refresh(ctx: RunContext) -> SourceOutcome:
             )
             files.publish(ctx.home, SOURCE, f"v{catalog.catalog_version}-{ctx.now():%Y%m%dT%H%M%S}", staging, facts)
         outcome.counts["entries"] = catalog.count
-    except BaseException:
-        files.discard(staging)
-        raise
     outcome.facts = files.read_facts(ctx.home, SOURCE)
     outcome.source_version = outcome.facts.source_version
     outcome.stale = is_stale(outcome.facts.checked_at, cfg.max_age_days, ctx.now())

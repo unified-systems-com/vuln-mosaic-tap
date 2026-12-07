@@ -64,8 +64,7 @@ def _one(ctx: RunContext, eco: str, outcome: SourceOutcome, mirror_dir: Path | N
     key = f"{SOURCE}/{eco}"
     now = to_iso(ctx.now())
     installed = files.read_facts(ctx.home, key)
-    staging = files.new_staging(ctx.home, key, "incoming")
-    try:
+    with files.stage(ctx.home) as staging:
         target = staging / ARTIFACT
         validators: dict[str, str] = {}
         if mirror_dir:
@@ -85,7 +84,6 @@ def _one(ctx: RunContext, eco: str, outcome: SourceOutcome, mirror_dir: Path | N
                 )
             except FetchError as exc:
                 if exc.status == 304:
-                    files.discard(staging)
                     files.touch_checked(ctx.home, key, now)
                     outcome.counts[f"{eco}_unchanged"] = 1
                     return is_stale(now, ctx.settings.sources[SOURCE].max_age_days, ctx.now())
@@ -100,7 +98,4 @@ def _one(ctx: RunContext, eco: str, outcome: SourceOutcome, mirror_dir: Path | N
         facts = DatasetFacts(as_of=as_of, checked_at=checked_at, source_version=version, fetched_at=now)
         files.publish(ctx.home, key, f"{ctx.now():%Y%m%dT%H%M%S}", staging, facts)
         outcome.counts[f"{eco}_members"] = members
-    except BaseException:
-        files.discard(staging)
-        raise
     return is_stale(checked_at, ctx.settings.sources[SOURCE].max_age_days, ctx.now())

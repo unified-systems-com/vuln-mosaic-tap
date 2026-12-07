@@ -24,8 +24,7 @@ def refresh(ctx: RunContext) -> SourceOutcome:
     now = to_iso(ctx.now())
     installed = files.read_facts(ctx.home, SOURCE)
     mirror_dir = ctx.settings.mirror.get(SOURCE)
-    staging = files.new_staging(ctx.home, SOURCE, "incoming")
-    try:
+    with files.stage(ctx.home) as staging:
         target = staging / ARTIFACT
         if mirror_dir:
             artifact = load_artifact(mirror_dir, SOURCE, installed.checked_at, ctx.now())
@@ -36,7 +35,6 @@ def refresh(ctx: RunContext) -> SourceOutcome:
             checked_at = now
         scores = check_epss(target, installed.as_of, ctx.now())
         if installed.as_of is not None and parse_time(installed.as_of) == parse_time(scores.score_date):
-            files.discard(staging)
             files.touch_checked(ctx.home, SOURCE, checked_at)
             outcome.notes.append("scores unchanged; checked_at advanced")
         else:
@@ -46,9 +44,6 @@ def refresh(ctx: RunContext) -> SourceOutcome:
             )
             files.publish(ctx.home, SOURCE, f"{parse_time(scores.score_date):%Y%m%dT%H%M%SZ}", staging, facts)
         outcome.counts["rows"] = scores.rows
-    except BaseException:
-        files.discard(staging)
-        raise
     outcome.facts = files.read_facts(ctx.home, SOURCE)
     outcome.source_version = outcome.facts.source_version
     outcome.stale = is_stale(outcome.facts.checked_at, cfg.max_age_days, ctx.now())

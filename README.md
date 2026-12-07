@@ -41,7 +41,7 @@ directory, which core owns (`[data_directory]` in the manifest, `req-vuln-mosaic
 
 ## Runs and their report (tap 0.6.4 on)
 
-The refresh implements `run(self, ctx)` and reports only through the run report: one scope per enabled source (`source:cvelist`, `source:kev`, ...) and `grid:enrich` when the grid write is on, each with its own terminal status. A failed source is a failed scope and a stale one a partial scope, so a run with either concludes `partial` or `failed`, never `complete`. This needs tap 0.6.4 (`requires_tap = ">=0.6.4"`); v0.9.0 and earlier call `run(self)` and fail every run on 0.6.4.
+The refresh implements `run(self, ctx)` and reports only through the run report: one scope per enabled source (`source:cvelist`, `source:kev`, ...) and `grid:enrich` when the grid write is on, each with its own terminal status. A failed source is a failed scope and a stale one a partial scope, so a run with either concludes `partial` or `failed`, never `complete`. This needs tap 0.6.4; the floor is now tap 0.7.1 (`requires_tap = ">=0.7.1"`), whose `data_dir_stage` the whole-file sources stage through (tap#1760); v0.9.0 and earlier call `run(self)` and fail every run on 0.6.4.
 
 ## Configuring the refresh
 

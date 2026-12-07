@@ -74,21 +74,23 @@ def test_unobserved_is_not_fresh() -> None:  # staleness-4
     assert is_stale(None, 3) is None
 
 
-def test_no_change_fetch_advances_checked_at_only(home: Path) -> None:  # staleness-2
-    staging = files.new_staging(home, "kev", "b1")
-    (staging / "x").write_text("1")
+def test_no_change_fetch_advances_checked_at_only(data_home: Path) -> None:  # staleness-2
+    home = data_home
     facts = DatasetFacts(as_of="2026-10-15T00:00:00Z", checked_at="2026-10-15T01:00:00Z", source_version="1", fetched_at="t")
-    files.publish(home, "kev", "b1", staging, facts)
+    with files.stage(home) as staging:
+        (staging / "x").write_text("1")
+        files.publish(home, "kev", "b1", staging, facts)
     files.touch_checked(home, "kev", "2026-10-18T00:00:00Z")
     read = files.read_facts(home, "kev")
     assert read.checked_at == "2026-10-18T00:00:00Z" and read.as_of == "2026-10-15T00:00:00Z"
 
 
-def test_publish_is_atomic_and_keeps_two_builds(home: Path) -> None:  # store-2
+def test_publish_is_atomic_and_keeps_two_builds(data_home: Path) -> None:  # store-2
+    home = data_home
     for n in range(4):
-        staging = files.new_staging(home, "kev", f"b{n}")
-        (staging / "f.txt").write_text(str(n))
-        files.publish(home, "kev", f"b{n}", staging, DatasetFacts(checked_at=f"2026-10-1{n}T00:00:00Z"))
+        with files.stage(home) as staging:
+            (staging / "f.txt").write_text(str(n))
+            files.publish(home, "kev", f"b{n}", staging, DatasetFacts(checked_at=f"2026-10-1{n}T00:00:00Z"))
         if n == 0:
             held = files.open_current(home, "kev", "f.txt")  # a reader with an open descriptor
     assert files.current_build(home, "kev") == "b3"
@@ -98,13 +100,41 @@ def test_publish_is_atomic_and_keeps_two_builds(home: Path) -> None:  # store-2
     held.close()
 
 
-def test_failed_stage_leaves_current(home: Path) -> None:
-    staging = files.new_staging(home, "kev", "b1")
-    (staging / "f").write_text("ok")
-    files.publish(home, "kev", "b1", staging, DatasetFacts(checked_at="2026-10-15T00:00:00Z"))
-    bad = files.new_staging(home, "kev", "b2")
-    files.discard(bad)
+def test_failed_stage_leaves_current(data_home: Path) -> None:
+    home = data_home
+    with files.stage(home) as staging:
+        (staging / "f").write_text("ok")
+        files.publish(home, "kev", "b1", staging, DatasetFacts(checked_at="2026-10-15T00:00:00Z"))
+    with pytest.raises(RuntimeError):
+        with files.stage(home) as bad:
+            (bad / "f").write_text("half")
+            raise RuntimeError("validation failed")
     assert files.current_build(home, "kev") == "b1"
+    assert not list((home / ".tap-staging").iterdir())  # core removed the stage and its lock on the way out
+    assert sorted(p.name for p in files.source_dir(home, "kev").iterdir() if p.is_dir() and not p.is_symlink()) == ["b1"]
+
+
+def test_the_stage_is_cores_inside_the_data_directory(data_home: Path) -> None:  # store-2
+    """A build is assembled in core's swept stage (tap's req-tap-plugin-datadir-staging), never beside the live copy."""
+    with files.stage(data_home) as staging:
+        assert staging.parent == data_home / ".tap-staging"
+        assert (staging.parent / f"{staging.name}.lock").exists()  # core holds the stage's lock for the block
+        (staging / "f").write_text("ok")
+        files.publish(data_home, "kev", "b1", staging, DatasetFacts(checked_at="2026-10-15T00:00:00Z"))
+        assert not staging.exists()  # moved onto files/kev/b1 by os.replace, inside the block
+    assert (files.source_dir(data_home, "kev") / "b1" / "f").read_text() == "ok"
+    assert not list((data_home / ".tap-staging").iterdir())
+    assert not [p for p in files.source_dir(data_home, "kev").iterdir() if p.name.startswith(".staging")]
+
+
+def test_a_home_that_is_not_the_data_directory_is_refused(data_home: Path, tmp_path: Path) -> None:  # store-2
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    with pytest.raises(files.StagingError):
+        with files.stage(elsewhere):
+            raise AssertionError("the block must not run")
+    assert not list(elsewhere.iterdir())
+    assert not list((data_home / ".tap-staging").iterdir())  # core's stage was removed on the way out
 
 
 def test_source_dir_refuses_escape(home: Path) -> None:

@@ -24,6 +24,6 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    uses: unified-systems-com/tap/.github/workflows/plugin-release-sbom.yml@85577c0c3b2414da843ea72e54834b2ba097ef45 # tap v0.6.4 (85577c0c), with the manifest floor — pinned like ci.yml; runs the compatibility-floor gate on the built wheel: the release/attestation lane must not ride a mutable ref
+    uses: unified-systems-com/tap/.github/workflows/plugin-release-sbom.yml@9556e3670b1bc90351bae0b89fd4bb5f6fc2e831 # tap v0.7.1 (9556e367), with the manifest floor — pinned like ci.yml; runs the compatibility-floor gate on the built wheel: the release/attestation lane must not ride a mutable ref
     with:
       plugin_slug: vuln_mosaic

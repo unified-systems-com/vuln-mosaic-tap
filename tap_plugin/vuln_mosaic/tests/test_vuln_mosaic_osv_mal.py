@@ -20,6 +20,12 @@ from tap_plugin.vuln_mosaic.wanted import ingest_grid, ingest_spool
 MAL = "MAL-2023-4242"
 
 
+@pytest.fixture
+def home(data_home):
+    """The plugin's data directory: a held build is staged through core, which stages only there."""
+    return data_home
+
+
 def mal_record(osv_id: str = MAL, **over) -> dict:
     record = {
         "id": osv_id,
@@ -37,14 +43,14 @@ def mal_record(osv_id: str = MAL, **over) -> dict:
 def hold(home: Path, ecosystem: str, members: dict[str, object]) -> None:
     """Publish a real zip as the current build of ``osv/<ecosystem>``, as a refresh would."""
     key = f"osv/{ecosystem}"
-    staging = files.new_staging(home, key, "incoming")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         for name, body in members.items():
             archive.writestr(name, body if isinstance(body, (str, bytes)) else json.dumps(body))
-    (staging / "all.zip").write_bytes(buf.getvalue())
     facts = DatasetFacts(as_of="2026-10-20T00:00:00Z", checked_at="2026-10-20T00:00:00Z", source_version="v1", fetched_at="2026-10-20T00:00:00Z")
-    files.publish(home, key, "20261020T000000", staging, facts)
+    with files.stage(home) as staging:
+        (staging / "all.zip").write_bytes(buf.getvalue())
+        files.publish(home, key, "20261020T000000", staging, facts)
 
 
 # --- ids ---------------------------------------------------------------------------------------

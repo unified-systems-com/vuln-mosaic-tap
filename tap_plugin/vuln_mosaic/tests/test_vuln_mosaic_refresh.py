@@ -107,7 +107,8 @@ def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwri
     seen: dict = {}
     monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or report))
     config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite)})
-    ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh")
+    # No run behind this context: the collector is driven directly, with no CollectionJob (tap#1737).
+    ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
     raised = False
     try:
         mod.VulnMosaicRefreshCollector(config).run(ctx)

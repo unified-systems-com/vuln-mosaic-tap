@@ -22,6 +22,12 @@ EMPTY = {name: None for name in FIELDS}
 TOCTOU = "GHSA-fmf4-pr35-46c2"
 
 
+@pytest.fixture
+def home(data_home):
+    """The plugin's data directory: the seeded KEV and EPSS builds stage through core, which stages only there."""
+    return data_home
+
+
 # --- what the datasets say ---------------------------------------------------------------------
 
 
