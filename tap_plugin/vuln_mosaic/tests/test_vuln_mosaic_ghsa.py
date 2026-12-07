@@ -355,7 +355,8 @@ def test_get_ghsa_and_get_cve_refuse_each_others_ids(home) -> None:  # ghsa-6
 
 # --- through the whole refresh -------------------------------------------------------------------
 
-def test_full_refresh_runs_ghsa_before_cvelist_and_wants_the_alias(home, adb, upstream, clock) -> None:  # ghsa-5
+def test_full_refresh_runs_ghsa_before_cvelist_and_wants_the_alias(data_home, adb, upstream, clock) -> None:  # ghsa-5
+    home = data_home  # kev and epss stage through core, inside the plugin's data directory
     from tap_plugin.vuln_mosaic import refresh as refresh_mod
 
     from .conftest import FakeOpener

@@ -48,13 +48,13 @@ def seed(home, cve_id=LOG4SHELL, raw=None, checked="2099-01-01T00:00:00Z") -> No
     kev = {"catalogVersion": "2026.10.15", "dateReleased": "2026-10-15T00:00:00Z", "count": 1, "vulnerabilities": [{
         "cveID": cve_id, "dateAdded": "2021-12-10", "dueDate": "2021-12-24", "requiredAction": "Apply updates <b>now</b>.",
         "knownRansomwareCampaignUse": "Known"}]}
-    stage = files.new_staging(home, "kev", "b1")
-    (stage / "known_exploited_vulnerabilities.json").write_text(json.dumps(kev))
-    files.publish(home, "kev", "b1", stage, DatasetFacts(as_of="2026-10-15T00:00:00Z", checked_at=checked, source_version="2026.10.15"))
-    stage = files.new_staging(home, "epss", "b1")
-    (stage / "epss_scores.csv.gz").write_bytes(gzip.compress(
-        f"#model_version:v2026.06.15,score_date:2026-10-16T12:02:51Z\ncve,epss,percentile\n{cve_id},0.97,0.99\n".encode()))
-    files.publish(home, "epss", "b1", stage, DatasetFacts(as_of="2026-10-16T12:02:51Z", checked_at=checked, source_version="v2026.06.15"))
+    with files.stage(home) as stage:
+        (stage / "known_exploited_vulnerabilities.json").write_text(json.dumps(kev))
+        files.publish(home, "kev", "b1", stage, DatasetFacts(as_of="2026-10-15T00:00:00Z", checked_at=checked, source_version="2026.10.15"))
+    with files.stage(home) as stage:
+        (stage / "epss_scores.csv.gz").write_bytes(gzip.compress(
+            f"#model_version:v2026.06.15,score_date:2026-10-16T12:02:51Z\ncve,epss,percentile\n{cve_id},0.97,0.99\n".encode()))
+        files.publish(home, "epss", "b1", stage, DatasetFacts(as_of="2026-10-16T12:02:51Z", checked_at=checked, source_version="v2026.06.15"))
 
 
 def test_panel_type_shape() -> None:

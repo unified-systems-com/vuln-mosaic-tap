@@ -20,6 +20,13 @@ from tap_plugin.vuln_mosaic.store import RecordStore
 
 from .conftest import FakeOpener, fetcher_for, make_context
 
+
+@pytest.fixture
+def home(data_home):
+    """The plugin's data directory: KEV, EPSS and OSV stage through core, which stages only there."""
+    return data_home
+
+
 KEV_URL = kev.URL
 EPSS_URL = epss.URL
 
@@ -51,6 +58,27 @@ def test_kev_swap_then_unchanged_then_refused(home, clock) -> None:  # kev-1, ke
     assert files.read_facts(home, "kev").source_version == "2026.10.16"  # current unchanged
 
 
+def test_the_download_lands_in_cores_stage_and_nothing_is_left(home, clock) -> None:  # store-2, kev-1
+    """The fetch writes into core's swept stage (tap's req-tap-plugin-datadir-staging), not beside the live copy."""
+    from tap_plugin.vuln_mosaic.fetch import Fetcher
+
+    targets: list[Path] = []
+
+    class Spy(Fetcher):
+        def download(self, url, dest, **kw):  # type: ignore[no-untyped-def,override]
+            targets.append(Path(dest))
+            assert Path(dest).parent.parent == home / ".tap-staging"
+            return super().download(url, dest, **kw)
+
+    opener = FakeOpener({KEV_URL: (kev_body(), {})})
+    ctx = make_context(home, None, clock, fetcher=lambda hosts: Spy(hosts, opener))
+    kev.refresh(ctx)  # published
+    kev.refresh(ctx)  # unchanged: the stage is dropped, checked_at advances
+    assert len(targets) == 2 and not any(t.exists() for t in targets)
+    assert not list((home / ".tap-staging").iterdir())
+    assert not [p for p in files.source_dir(home, "kev").iterdir() if p.name.startswith(".")]
+
+
 def test_epss_header_kept_and_bad_file_refused(home, clock) -> None:  # epss-1, epss-2
     opener = FakeOpener({EPSS_URL: (epss_body(), {})})
     ctx = make_context(home, None, clock, fetcher=fetcher_for(opener))
@@ -61,7 +89,8 @@ def test_epss_header_kept_and_bad_file_refused(home, clock) -> None:  # epss-1, 
     with pytest.raises(IntegrityError):
         epss.refresh(ctx)
     assert files.read_facts(home, "epss") == facts
-    assert not [p for p in files.source_dir(home, "epss").iterdir() if p.name.startswith(".staging")]
+    assert not list((home / ".tap-staging").iterdir())  # the refused download went with its stage
+    assert not [p for p in files.source_dir(home, "epss").iterdir() if p.name.startswith(".")]
 
 
 def osv_zip(n: int = 3) -> bytes:

@@ -200,10 +200,11 @@ def test_kev_catalog_version_cannot_become_a_path() -> None:  # review: first-in
             integrity.check_kev(kev(version=evil), None, NOW)
 
 
-def test_publish_refuses_unsafe_build_names(tmp_path: Path) -> None:
+def test_publish_refuses_unsafe_build_names(data_home: Path) -> None:
     from tap_plugin.vuln_mosaic import files
     from tap_plugin.vuln_mosaic.staleness import DatasetFacts
 
-    staging = files.new_staging(tmp_path, "kev", "x")
-    with pytest.raises(ValueError):
-        files.publish(tmp_path, "kev", "../escape", staging, DatasetFacts())
+    with files.stage(data_home) as staging:
+        with pytest.raises(ValueError):
+            files.publish(data_home, "kev", "../escape", staging, DatasetFacts())
+    assert not (data_home / "files" / "escape").exists() and not list((data_home / ".tap-staging").iterdir())

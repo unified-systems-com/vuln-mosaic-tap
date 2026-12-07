@@ -1,4 +1,12 @@
-"""Whole-file datasets: staged swap under ``files/<source>/`` (req-vuln-mosaic-store-2)."""
+"""Whole-file datasets: staged swap under ``files/<source>/`` (req-vuln-mosaic-store-2).
+
+A new build is assembled in a stage core hands out, ``tap_plugins.data_dir_stage`` (tap's
+``req-tap-plugin-datadir-staging``): ``<data dir>/.tap-staging/<id>/``, held under core's lock for the ``with``
+block, removed when the block exits however it exits, and swept by core once its holder is gone, so a killed
+refresh no longer leaves its download behind. :func:`publish` moves the stage onto ``files/<source>/<build>``
+with ``os.replace`` inside that block. Nothing inside a stage block forks without exec: the sources only
+download over HTTP and copy files there (core's rule for a held stage).
+"""
 
 from __future__ import annotations
 
@@ -6,10 +14,13 @@ import json
 import os
 import re
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from typing import BinaryIO
 
+from tap_plugin.vuln_mosaic.home import SLUG
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts
 
 KEEP_BUILDS = 2
@@ -31,19 +42,25 @@ def _atomic_write_json(path: Path, payload: dict[str, object]) -> None:
     os.replace(tmp, path)
 
 
-def new_staging(home: Path, source: str, build: str) -> Path:
-    """An empty staging directory beside the live copy; the caller fills and validates it."""
-    root = source_dir(home, source)
-    root.mkdir(parents=True, exist_ok=True)
-    staging = root / f".staging-{build}-{os.getpid()}"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir()
-    return staging
+class StagingError(RuntimeError):
+    """The stage core handed out is not inside ``home``, so a build in it could not be published there."""
 
 
-def discard(staging: Path) -> None:
-    shutil.rmtree(staging, ignore_errors=True)
+@contextmanager
+def stage(home: Path) -> Iterator[Path]:
+    """An empty stage from core, inside ``home``, for the ``with`` block; the caller fills, validates and publishes it.
+
+    ``home`` must be this plugin's data directory, where core makes the stage: a build is published by renaming the
+    stage into ``home/files/``, which has to stay on one filesystem. Any other ``home`` is refused before anything is
+    written, never staged somewhere else. Raises ``tap_plugins.PluginDataDirectoryError`` when core cannot hand the
+    data directory out.
+    """
+    from tap_plugins import data_dir_stage
+
+    with data_dir_stage(SLUG) as path:
+        if path.resolve().parent.parent != Path(home).resolve():
+            raise StagingError(f"core staged in {path.parent}, which is not inside {home}; nothing was staged")
+        yield path
 
 
 def current_build(home: Path, source: str) -> str | None:
@@ -54,17 +71,20 @@ def current_build(home: Path, source: str) -> str | None:
 
 
 def publish(home: Path, source: str, build: str, staging: Path, facts: DatasetFacts) -> Path:
-    """Move a validated staging directory into ``<build>`` and atomically repoint ``current``."""
+    """Move a validated stage into ``<build>`` with ``os.replace`` and atomically repoint ``current``.
+
+    Called inside the :func:`stage` block that made ``staging``. A refusal leaves the stage where it is; the block
+    removes it on the way out.
+    """
     if not _BUILD_RE.fullmatch(build):
-        shutil.rmtree(staging, ignore_errors=True)
         raise ValueError(f"unsafe build name {build!r}")
     root = source_dir(home, source)
+    root.mkdir(parents=True, exist_ok=True)
     target = root / build
-    if target.exists():
-        shutil.rmtree(staging, ignore_errors=True)
+    if os.path.lexists(target):
         raise FileExistsError(f"build {build!r} already published")
     _atomic_write_json(staging / "index.json", asdict(facts))
-    os.rename(staging, target)
+    os.replace(staging, target)
     tmp = root / f".current.{os.getpid()}.tmp"
     if tmp.is_symlink() or tmp.exists():
         tmp.unlink()
