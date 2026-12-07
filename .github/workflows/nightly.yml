@@ -21,7 +21,7 @@ permissions:
 jobs:
   nightly:
     # Pinned to tap v0.6.4 (85577c0c), with the manifest floor; move it with the floor.
-    uses: unified-systems-com/tap/.github/workflows/plugin-nightly.yml@85577c0c3b2414da843ea72e54834b2ba097ef45
+    uses: unified-systems-com/tap/.github/workflows/plugin-nightly.yml@4e2699862dd3c0f28f580a8ddabe024b1979fe5c
     # REQUIRED on this job. GitHub checks every job of a called workflow — and of the workflows
     # IT calls — against this grant BEFORE starting anything, so a scope missing here fails the
     # whole run at startup with zero jobs and no log. `security-events: write` is plugin-ci's
