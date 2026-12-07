@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.11.0...v0.11.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* raise the tap floor to v0.7.1; staging through core's data_dir_stage (tap[#1760](https://github.com/unified-systems-com/vuln-mosaic-tap/issues/1760)) ([4386eb3](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/4386eb3f1b9aa55aeb41fef16e52db5fa9761dd3))
+* raise the tap floor to v0.7.1; staging through core's data_dir_stage (tap[#1760](https://github.com/unified-systems-com/vuln-mosaic-tap/issues/1760)) ([15113eb](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/15113ebbb1aa83fffd569e167052a0b7d370073e))
+
 ## [0.11.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.10.0...v0.11.0) (2026-12-06)
 
 
