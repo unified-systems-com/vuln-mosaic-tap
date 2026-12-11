@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.11.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.11.1...v0.11.2) (2026-12-11)
+
+
+### Features
+
+* NVD-scored CVSS reaches a record the CVE record left unscored ([863d8b6](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/863d8b699a95c27bab80737125a918ba9a3ed463))
+* NVD-scored CVSS reaches a record the CVE record left unscored (VM-1) ([da517b7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/da517b7acae5185d7326c62c830bb47ce84cd5ff))
+
+
+### Bug Fixes
+
+* compare a held CVSS group as the grid returns it ([3605b76](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/3605b767c959f679e84c3f02be3e75c936cf7d65))
+* compare a held CVSS group as the grid returns it (VM-4) ([0176c44](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/0176c44de5ecce0e39698335d37c52970a791ecb))
+
 ## [0.11.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.11.0...v0.11.1) (2026-12-07)
 
 
