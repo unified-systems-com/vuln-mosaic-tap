@@ -108,6 +108,8 @@ def plan(
             out.skipped_no_vulnerability += len(record.statements)
             continue
         for st in record.statements:
+            if st.source_key in stated:  # two feeds of one publisher: one claim is written once (review round 2)
+                continue
             stated.add(st.source_key)
             if len(st.package) > vex.PACKAGE_NAME_BOUND or len(st.status) > vex.STATUS_BOUND:
                 out.skipped_unwritable += 1
@@ -180,7 +182,7 @@ def add_ratings(
         out.envelopes.extend((node, edge))
 
     for record in records:
-        if record.cve_id not in held or record.rating is None:
+        if record.cve_id not in held or record.rating is None or rating_key(record) in emitted:
             continue
         r = record.rating
         add(

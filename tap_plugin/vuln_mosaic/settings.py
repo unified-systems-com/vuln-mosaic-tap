@@ -134,6 +134,9 @@ def _check_csaf(sources: Mapping[str, SourceSettings]) -> None:
     names = [feed.name for feed in csaf.feeds]
     if len(set(names)) != len(names):
         raise SettingsError("settings invalid at sources.csaf_vex.feeds: two feeds share a name")
+    urls = [feed.provider_metadata_url for feed in csaf.feeds]
+    if len(set(urls)) != len(urls):
+        raise SettingsError("settings invalid at sources.csaf_vex.feeds: two feeds read one publisher's metadata")
     if sources["alas"].enabled:
         raise SettingsError("settings invalid at sources: csaf_vex replaces alas; enable one of them, not both")
 

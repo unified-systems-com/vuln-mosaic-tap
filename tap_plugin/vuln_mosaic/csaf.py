@@ -257,7 +257,8 @@ def _instant(value: Any) -> str | None:
     return value if isinstance(value, str) and _INSTANT.match(value) else None
 
 
-def _product_purls(branches: Any, out: dict[str, Any]) -> None:
+def _product_purls(branches: Any, out: dict[str, Any], platforms: set[str]) -> None:
+    """Every product id with its purl; ``platforms`` gains the ids declared as ``product_name`` branches."""
     for branch in branches if isinstance(branches, list) else []:
         if not isinstance(branch, dict):
             continue
@@ -265,7 +266,9 @@ def _product_purls(branches: Any, out: dict[str, Any]) -> None:
         if isinstance(product, dict) and isinstance(product.get("product_id"), str):
             helper = product.get("product_identification_helper")
             out[product["product_id"]] = helper.get("purl") if isinstance(helper, dict) else None
-        _product_purls(branch.get("branches"), out)
+            if branch.get("category") == "product_name":
+                platforms.add(product["product_id"])
+        _product_purls(branch.get("branches"), out, platforms)
 
 
 def _by_product(entries: Any, key: str = "product_ids") -> dict[str, list[dict[str, Any]]]:
@@ -273,7 +276,10 @@ def _by_product(entries: Any, key: str = "product_ids") -> dict[str, list[dict[s
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict):
             raise IntegrityError("an entry that is not an object")
-        for pid in entry.get(key) or []:
+        pids = entry.get(key) or []
+        if not isinstance(pids, list) or not all(isinstance(pid, str) for pid in pids):
+            raise IntegrityError(f"{key} that is not a list of product ids")  # a string would be read letter by letter
+        for pid in pids:
             out.setdefault(pid, []).append(entry)
     return out
 
@@ -342,7 +348,8 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
     vuln = vulns[0]
     tree = doc.get("product_tree") if isinstance(doc.get("product_tree"), dict) else {}
     purls: dict[str, Any] = {}
-    _product_purls(tree.get("branches"), purls)
+    platforms: set[str] = set()
+    _product_purls(tree.get("branches"), purls, platforms)
     relations: dict[str, tuple[str, str]] = {}
     for rel in tree.get("relationships") or []:
         name = rel.get("full_product_name") if isinstance(rel, dict) else None
@@ -352,6 +359,8 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
         component, platform = _text(rel.get("product_reference")), _text(rel.get("relates_to_product_reference"))
         if component is None or platform is None:
             raise IntegrityError(f"relationship {pid!r} names no component or platform")
+        if platform not in platforms:  # the stream's distro is this id, so it must be a declared platform (round 2)
+            raise IntegrityError(f"relationship {pid!r} relates to {platform!r}, not a declared platform")
         relations[pid] = (component, platform)
     status = vuln.get("product_status")
     if not isinstance(status, dict):

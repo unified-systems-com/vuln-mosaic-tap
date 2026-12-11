@@ -100,6 +100,10 @@ class TestSettings:
         with pytest.raises(SettingsError):
             parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [bad]}}})
 
+    def test_two_feeds_reading_one_publisher_are_refused(self) -> None:
+        with pytest.raises(SettingsError, match="one publisher's metadata"):
+            parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [FEED, {**FEED, "name": "amazon-b"}]}}})
+
     def test_two_feeds_with_one_name_are_refused(self) -> None:
         with pytest.raises(SettingsError, match="share a name"):
             parse_settings(
@@ -300,6 +304,7 @@ class TestParse:
             lambda d: d["vulnerabilities"][0]["product_status"].update(first_fixed=["amzn2:curl"]),
             lambda d: d["vulnerabilities"][0]["product_status"]["known_affected"].append("amzn9:curl"),
             lambda d: d["product_tree"]["relationships"][0].update(category="optional_component_of"),
+            lambda d: d["product_tree"]["relationships"][0].update(relates_to_product_reference="not-amazon-linux"),
             lambda d: d["product_tree"]["branches"][0]["branches"][-1]["product"].update(
                 product_identification_helper={"purl": "pkg:rpm/redhat/curl"}
             ),
@@ -345,6 +350,7 @@ class TestParse:
             lambda d: d["product_tree"].update(relationships=[None]),
             lambda d: d["vulnerabilities"][0].update(flags=[{"label": "x", "product_ids": [["unhashable"]]}]),
             lambda d: d["vulnerabilities"][0].update(remediations=["not an object"]),
+            lambda d: d["vulnerabilities"][0].update(flags=[{"label": "x", "product_ids": "amzn2:curl"}]),
             lambda d: d["vulnerabilities"][0]["product_status"].update(known_affected=[{"pid": 1}]),
         ],
     )
@@ -549,6 +555,17 @@ class TestPlan:
         assert vex_csaf.plan([], OBSERVED, alas_rows, []).withdrawn == 0  # the vulnerability read left it out
         assert vex_csaf.plan([], OBSERVED, other, [CVE]).withdrawn == 0  # another publisher's claim
         assert vex_csaf.plan([], OBSERVED, alas_rows, [CVE]).withdrawn == 3  # absent: every claim taken back
+
+    def test_one_claim_read_twice_is_written_once(self) -> None:
+        """Two records of one publisher's document (two feeds) never put one key twice in the batch (review round 2)."""
+        p = vex_csaf.plan([parse(doc()), parse(doc())], OBSERVED, [], [CVE])
+        vex_csaf.add_ratings(p, [parse(doc()), parse(doc())], OBSERVED, {}, [CVE])
+        keys = [
+            e["node"]["source_key"]
+            for e in p.envelopes
+            if e["entity"]["entity_type"] != "edge" and "source_key" in e["node"]
+        ]
+        assert len(keys) == len(set(keys)) and (p.written, p.ratings_current) == (3, 1)
 
     def test_no_statement_for_a_cve_no_vulnerability_node_holds(self) -> None:
         p = vex_csaf.plan([parse(doc())], OBSERVED, [], [])
