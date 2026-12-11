@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.12.2...v0.12.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **csaf:** check an unlisted, still-served document again only once the check ages ([efde261](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/efde26129720e2c22675faa872c7160e5d1fb880))
+* **csaf:** refuse a relationship that reuses a product id ([bb580e4](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/bb580e491dad4e8326fa9e5f580985232ad26bad))
+* **csaf:** withdraw only on the document's own 404; refuse a product or relationship defined twice ([59c0ec3](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/59c0ec3f378d2b4721adc8165c6b8167febe82d0))
+
 ## [0.12.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.12.1...v0.12.2) (2026-12-11)
 
 
