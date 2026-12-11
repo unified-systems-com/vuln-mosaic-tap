@@ -530,3 +530,35 @@ def test_the_enrichment_core_stays_free_of_the_grid() -> None:  # enrich-7
     text = inspect.getsource(enrich_mod)
     assert "tap_grid" not in text and "django" not in text
     assert "from tap_grid" in inspect.getsource(gridwrite).split("def _write")[1]
+
+
+# --- values as the grid returns them (VM-4, vuln-mosaic-tap#62) ----------------------------------
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-11")
+def test_an_identical_score_read_back_as_text_is_not_rewritten() -> None:
+    # Gryphon returns a FloatField as text: held "8.1" is the same observation as our 8.1.
+    adp = {"cvss_score": 8.1, "cvss_vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H", "cvss_version": "3.1", "cvss_source": "CISA-ADP"}
+    held = {**EMPTY, **adp, "cvss_score": "8.1"}
+    assert plan_patch(held, adp, overwrite_sources=("CISA-ADP",)) == {}
+    assert plan_patch({**held, "cvss_score": "8.10"}, adp, overwrite_sources=("CISA-ADP",)) == {}
+    moved = plan_patch({**held, "cvss_score": "9.8"}, adp, overwrite_sources=("CISA-ADP",))
+    assert moved == adp, "a different score is still replaced, whole"
+    assert plan_patch({**held, "cvss_score": "n/a"}, adp, overwrite_sources=("CISA-ADP",)) == adp, "text that is no number differs"
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-11")
+def test_kev_and_epss_read_back_as_text_plan_nothing_for_the_same_stamp() -> None:
+    # Both groups move only on a strictly newer stamp, so a value's type alone can never plan a patch.
+    held = {**EMPTY, "kev": "true", "kev_catalog_version": "2026.10.15", "kev_added": "2021-12-10",
+            "epss_score": "0.5", "epss_percentile": "0.6", "epss_date": "2026-10-16"}  # fmt: skip
+    patch = plan_patch(held, FACTS)
+    assert not {k for k in patch if k.startswith(("kev", "epss"))}
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-11")
+def test_a_second_run_over_an_identical_listed_group_writes_nothing(home) -> None:
+    grid = Grid([_row(1, **{**{k: QUALYS[k] for k in OURS}, **OURS, "cvss_score": str(OURS["cvss_score"])})])
+    facts = lambda _id, _home: SimpleNamespace(values=dict(OURS))  # noqa: E731
+    out = run_write(grid, home, facts=facts, overwrite=LISTED)
+    assert out.patched == 0 and out.unchanged == 1 and grid.batches == []
