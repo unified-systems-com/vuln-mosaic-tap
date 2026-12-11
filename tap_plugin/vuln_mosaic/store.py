@@ -15,7 +15,7 @@ from pathlib import Path
 
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts, to_iso, utcnow
 
-RECORD_SOURCES = ("cvelist", "nvd", "ghsa")
+RECORD_SOURCES = ("cvelist", "nvd", "ghsa", "alas")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS records(

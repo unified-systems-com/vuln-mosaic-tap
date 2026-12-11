@@ -23,7 +23,7 @@ from tap_plugin.vuln_mosaic.locking import LockBusy
 from tap_plugin.vuln_mosaic.outcome import RunReport, SourceOutcome
 from tap_plugin.vuln_mosaic.refresh import ORDER, run_refresh
 from tap_plugin.vuln_mosaic.settings import Settings, SettingsError, load_settings
-from tap_plugin.vuln_mosaic.sources import cvelist, epss, ghsa, kev, nvd, osv
+from tap_plugin.vuln_mosaic.sources import alas, cvelist, epss, ghsa, kev, nvd, osv
 
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.collectors.config import CollectorConfig
@@ -63,6 +63,7 @@ _HOSTS = {
     "nvd": nvd.HOSTS,
     "osv": osv.HOSTS,
     "ghsa": ghsa.HOSTS,
+    "alas": alas.HOSTS,
 }
 
 # The run's scopes (req-tap-cares-run-conclusion). Plain names only: the report's sanitizer masks any envelope value

@@ -17,9 +17,9 @@ import jsonschema
 
 from tap_plugin.vuln_mosaic.home import resolve_home
 
-SOURCES = ("cvelist", "kev", "epss", "nvd", "osv", "ghsa")
+SOURCES = ("cvelist", "kev", "epss", "nvd", "osv", "ghsa", "alas")
 DEFAULT_MAX_AGE_DAYS = 3
-_DEFAULT_ENABLED = {"cvelist": True, "kev": True, "epss": True, "nvd": False, "osv": False, "ghsa": False}
+_DEFAULT_ENABLED = {"cvelist": True, "kev": True, "epss": True, "nvd": False, "osv": False, "ghsa": False, "alas": False}
 
 
 class SettingsError(ValueError):
