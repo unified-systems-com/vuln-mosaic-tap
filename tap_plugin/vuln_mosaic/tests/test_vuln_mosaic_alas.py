@@ -281,6 +281,13 @@ class TestSource:
             assert store.get(CVE).raw == record() and store.quarantined()
         assert not out.ok and out.counts["quarantined"] == 1
 
+    def test_a_non_string_modified_date_is_stored_without_it(self, home, clock) -> None:
+        opener = FakeOpener({URL: (record(modified_date={"not": "a date"}), {})})
+        with _store(home) as store:
+            out = alas_source.refresh(_ctx(home, clock, opener), store)
+            assert store.get(CVE).date_updated is None
+        assert out.ok
+
     def test_a_server_error_fails_the_source_and_keeps_the_held_record(self, home, clock) -> None:
         with _store(home) as store:
             alas_source.refresh(_ctx(home, clock, FakeOpener({URL: (record(), {})})), store)
@@ -379,6 +386,36 @@ class TestPlan:
         current = [s["node"] for s in _nodes(before, vex.STATEMENT_TYPE)]
         after = vex.plan([parse_record(record(), CVE)], [CVE], current, [OTHER])  # the read returned OTHER only
         assert after.withdrawn == 0 and after.envelopes == []
+
+    def test_streams_whose_joined_names_collide_are_still_two(self) -> None:
+        """Review round 3: ("a/b", "c") and ("a", "b/c") must not share one stream."""
+        rows = [
+            {"name": "pkg", "platform": "a/b", "advisories": [], "status": "Fixed", "opt_in_repo": "c"},
+            {"name": "pkg", "platform": "a", "advisories": [], "status": "Fixed", "opt_in_repo": "b/c"},
+        ]
+        p = vex.plan([parse_record(record(rows=rows), CVE)], [CVE], [], [CVE])
+        streams = _nodes(p, vex.STREAM_TYPE)
+        assert len(streams) == 2
+        assert len({e["to_ref"] for e in _edges(p, vex.SCOPED_TO)}) == 2
+
+    @pytest.mark.parametrize("field,value", [("name", "p" * 256), ("status", "S" * 65)])
+    def test_a_claim_past_the_types_bounds_is_skipped_named_and_never_withdrawn(self, field, value) -> None:
+        """One unstorable envelope would refuse the whole shared batch every run (review round 3)."""
+        row = {
+            "name": "p",
+            "platform": "amzn2023",
+            "advisories": [],
+            "status": "Fixed",
+            "opt_in_repo": None,
+            field: value,
+        }
+        rec = parse_record(record(rows=[row]), CVE)
+        held_claim = dict.fromkeys(vex.STATEMENT_FIELDS) | {
+            "source_key": rec.statements[0].source_key,
+            "state": "current",
+        }
+        p = vex.plan([rec], [CVE], [held_claim], [CVE])
+        assert p.envelopes == [] and p.skipped_unwritable == 1 and p.withdrawn == 0
 
     def test_other_producers_and_other_keys_are_never_withdrawn(self) -> None:
         foreign = dict.fromkeys(vex.STATEMENT_FIELDS) | {

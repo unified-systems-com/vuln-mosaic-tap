@@ -286,5 +286,7 @@ def _add_alas(settings: Settings, home: Path, execute: Execute, out: EnrichResul
     out.vex_withdrawn += plan.withdrawn
     out.ratings_current += plan.ratings_current
     out.ratings_withdrawn += plan.ratings_withdrawn
+    if plan.skipped_unwritable:
+        out.problems.append(f"alas: {plan.skipped_unwritable} statement(s) skipped: a package name or status longer than the types hold")
     if plan.skipped_no_vulnerability:
         out.problems.append(f"alas: {plan.skipped_no_vulnerability} statement(s) skipped: their CVE has no compliance_vulnerability node")

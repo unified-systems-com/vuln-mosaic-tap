@@ -20,6 +20,7 @@ The builders are pure and return GRIFT envelopes; ``read_current`` is the one gr
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -60,6 +61,10 @@ STATEMENT_FIELDS = (
     "revised_at",
 )
 STATEMENT_DIMENSIONS = {"compliance": "vex-statement"}
+#: The target types' own bounds, read from them (computing_core package_stream.name, compliance_core
+#: vex_statement.status): a value past one cannot be stored, and would refuse the shared batch.
+PACKAGE_NAME_BOUND = 255
+STATUS_BOUND = 64
 STREAM_DIMENSIONS = {"tap.computing": "runtime"}
 _PREFIX = '["alas",'
 
@@ -72,6 +77,7 @@ class Plan:
     written: int = 0
     withdrawn: int = 0
     skipped_no_vulnerability: int = 0
+    skipped_unwritable: int = 0  # a claim the target types' own bounds cannot hold (review round 3)
     ratings_current: int = 0
     ratings_withdrawn: int = 0
 
@@ -163,9 +169,14 @@ def plan(
             out.skipped_no_vulnerability += len(record.statements)
             continue
         for st in record.statements:
-            stated.add(st.source_key)
+            stated.add(st.source_key)  # Amazon makes this claim, so it is never withdrawn, written or not
+            if len(st.package) > PACKAGE_NAME_BOUND or len(st.status) > STATUS_BOUND:
+                # One envelope the types refuse would refuse the whole shared batch, every run: skip it, named.
+                out.skipped_unwritable += 1
+                continue
             n = len(out.envelopes)
-            stream_id = st.locator
+            # Streams are told apart by their whole key, never a joined string: "a/b" + "c" and "a" + "b/c" differ.
+            stream_id = json.dumps([st.platform, st.repository, st.package])
             if stream_id not in streams:
                 streams[stream_id] = f"alas-stream-{len(streams)}"
                 key = st.stream_key

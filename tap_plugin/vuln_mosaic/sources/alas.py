@@ -84,7 +84,8 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
             if held is not None and held.state == PUBLISHED and held.raw == raw:
                 counts["unchanged"] += 1
             else:
-                store.put(cve_id, PUBLISHED, record.get("modified_date"), raw)
+                modified = record.get("modified_date")
+                store.put(cve_id, PUBLISHED, modified if isinstance(modified, str) else None, raw)
                 counts["published"] += 1
             store.set_meta(_checked_key(cve_id), now)
     failures = counts["failed"] + counts["quarantined"]
