@@ -60,6 +60,8 @@ Three consequences shape v0:
 | req-vuln-mosaic-osv | [OSV, Per Ecosystem](#osv-per-ecosystem) | Implemented | Opt-in per ecosystem; whole zip swapped; the large ecosystems named |
 | req-vuln-mosaic-osv-mal | [OSV Malicious Packages](#osv-malicious-packages) | Implemented | `get_osv` reads a `MAL-` advisory from the held ecosystem zips; `MAL-` ids are accepted from the grid and enriched with CWE-506 |
 | req-vuln-mosaic-ghsa | [GitHub Security Advisories](#github-security-advisories) | Implemented | GHSA ids to their CVE aliases, with a CVSS v3 base score computed from the vector; off by default; no mirror yet |
+| req-vuln-mosaic-alas | [Amazon Linux Security Center](#amazon-linux-security-center) | Implemented | Amazon's per-CVE record for each CVE the grid holds, one GET at a time, no pacing cap; off by default; 404 kept as absent |
+| req-vuln-mosaic-alas-vex | [Amazon Linux Statuses As VEX Statements](#amazon-linux-statuses-as-vex-statements) | Implemented | One `compliance_vex_statement` per (CVE, platform, repository, package, status), assessing the held vulnerability and scoped to its `package_stream`; a status change withdraws the old claim |
 | req-vuln-mosaic-mirror | [The Operator Mirror](#the-operator-mirror) | Implemented | No-egress fallback: an artifact copy plus a sha256 manifest, verified before use |
 | req-vuln-mosaic-fips | [FIPS Declaration](#fips-declaration) | Implemented | `[fips]` table; stdlib crypto uses the image's OpenSSL; git's TLS path to be verified |
 | req-vuln-mosaic-corpus | [The Corpus Proof](#the-corpus-proof) | Implemented | Tests from real committed records, an egress-blocked run and a negative test per fail-closed path |
@@ -483,6 +485,64 @@ Remote `https://github.com/github/advisory-database.git`, branch `main`, bare re
 | req-vuln-mosaic-ghsa-5 | Wanted And Aliases | Implemented | A wanted file or spool entry holding a GHSA id is read by `ghsa` only; a malformed GHSA id invalidates its file; a held advisory's CVE aliases become wanted by `cvelist` in the same run, once. | |
 | req-vuln-mosaic-ghsa-6 | Three States | Implemented | `get_ghsa` returns found, withdrawn (never as live) or not-fetched with unobserved staleness, queues a miss only when the source is enabled and `queue` is true, and refuses a CVE id. | |
 | req-vuln-mosaic-ghsa-7 | Off By Default | Implemented | A default install does not fetch this source. | |
+
+### Amazon Linux Security Center
+
+----
+RID: `req-vuln-mosaic-alas`
+
+Status: `Implemented`
+
+An operating-system vendor's own assessment of its build never reached the grid (vuln-mosaic-tap#63, VM-5): its CVSS score and vector, its severity on its own scale, and the fix status per platform release. Amazon Linux is the first such source. Amazon publishes one JSON record per CVE at `https://explore.alas.aws.amazon.com/<CVE>.json` (read 2026-12-10: keys `cve_id`, `public_date`, `modified_date`, `description`, `evaluation`, `severity`, `scores`, `affected_packages`). Each `affected_packages` row has `name`, `platform` (`amzn1`, `amzn2`, `amzn2023`), `advisories` (id, url, release date), `status` and `opt_in_repo`. `scores` holds Amazon's own CVSS group (`source: AMAZON_LINUX`, the score as a string) beside a copy of NVD's. Amazon defines its statuses and severity scale at `https://alas.aws.amazon.com/faqs.html`.
+
+**Terms.** The AWS Site Terms exclude "data mining, robots, or similar data gathering and extraction tools". The Security Center's own footer says "Site terms apply, and downloading this site or portions of it is permitted". George accepted the footer as the basis (via atc2, Q24a, 2026-12-10). No rate limit is published, and none is invented: the source sends one request at a time, adds no pacing of its own, and stops for the run when Amazon refuses. Any pacing or cap is George's to set.
+
+#### Implementation
+
+`sources/alas.py`, the store `stores/alas.sqlite` (`req-vuln-mosaic-store`), the pure parser `alas.py`, settings key `sources.alas` (`enabled`, default false; `max_age_days`, default 3). It runs last in the refresh order, after every source that grows the held ids. Egress host: `explore.alas.aws.amazon.com`.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-vuln-mosaic-alas-1 | Only The Grid's CVEs, One Request Each | Implemented | The source reads only CVE ids on this run's grid read (`req-vuln-mosaic-wanted-7`); a GHSA or other id is never asked for, and each due CVE is one GET of its JSON. A 404 is kept in the store as `absent`. | `tests/test_vuln_mosaic_alas.py::TestSource::test_reads_only_grid_held_cves_one_request_each` |
+| req-vuln-mosaic-alas-2 | Read Again When It Ages; Stop When Refused | Implemented | A CVE is read again only once its last check is older than `max_age_days`. A 403 or 429 stops the source for the run and fails it; another error fails that CVE, keeps its held record and moves on. | `::TestSource::test_not_read_again_until_its_check_ages`, `::test_a_refusal_stops_the_source_for_the_run`, `::test_a_server_error_fails_the_source_and_keeps_the_held_record` |
+| req-vuln-mosaic-alas-3 | Status Words Map To OpenVEX, Amazon's Word Kept | Implemented | Fixed -> `fixed`, NotAffected -> `not_affected`, PendingFix and NoFixPlanned -> `affected`; a word Amazon adds later is kept verbatim as the status. | George via atc2, Q23b, 2026-12-10. `::TestParse::test_statuses_map_to_openvex_and_keep_amazons_word`, `::test_an_unknown_word_is_kept_as_the_status` |
+| req-vuln-mosaic-alas-4 | Amazon's Own Score, Never NVD's Copy | Implemented | The rating takes Amazon's severity and only the `AMAZON_LINUX` CVSS group, its score a float; NVD's copy in the same record is ignored. | `::TestParse::test_the_rating_is_amazons_own_score_never_nvds_copy`, `::test_no_amazon_score_leaves_the_cvss_group_empty`. Written through the shared rating node (compliance-core-tap#133) once it is released. |
+| req-vuln-mosaic-alas-5 | Fail Closed On A Bad Record | Implemented | A body that is not a JSON object naming the CVE asked for, with an `affected_packages` list, is quarantined and not stored, and fails the source. | `::TestParse::test_a_malformed_or_foreign_record_is_refused`, `::TestSource::test_a_record_for_another_cve_is_quarantined_not_stored` |
+| req-vuln-mosaic-alas-6 | The Core Repository Is Named | Implemented | A row with no `opt_in_repo` ships from the repository `core`, stated here, never an empty value. Amazon's advisory pages name it "Core" ("Amazon Linux 2 - Core") and the AL2023 user guide names the repository `core`. An opt-in repository (`kernel-5.10`) is its own stream. | Explicit over silent defaults (`req-computing-core-package-stream-2`). `::TestParse::test_no_opt_in_repo_is_the_core_repository_never_empty`, `::test_the_same_package_in_two_repositories_is_two_streams` |
+
+### Amazon Linux Statuses As VEX Statements
+
+----
+RID: `req-vuln-mosaic-alas-vex`
+
+Status: `Implemented`
+
+A vendor's statement that its build is not affected is the strongest evidence that a finding is a false positive, and it must be citable and must show when the vendor takes it back (vuln-mosaic-tap#64, VM-6). Each Amazon Linux status row becomes one `compliance_core__compliance_vex_statement`, written by `vex.py`:
+
+- `source` is `vuln_mosaic`. `source_key` is the JSON array `["alas", CVE, platform, repository, package, Amazon status]`. The status is part of the key because Amazon gives no statement id (`req-compliance-core-vex-statement-11`; George via atc2, Q23c, 2026-12-10).
+- `author` is `Amazon Linux`. `status_notes` is `Amazon Linux status: <word>`. `justification` is always null: Amazon's NotAffected covers a package not shipped, a fix before first release and code disabled at build time, without saying which.
+- `impact_statement` is Amazon's NotAffected definition. `action_statement` names the fixing advisories (Fixed), says a fix is coming (PendingFix), or carries Amazon's `evaluation` text (NoFixPlanned).
+- `stated_at` is the earliest advisory release date, and `revised_at` is the record's `modified_date`.
+- `ASSESSES_COMPLIANCE_VULNERABILITY` points to the `compliance_vulnerability` by `vuln_id`. `SCOPED_TO_COMPLIANCE_VEX_PRODUCT` points to a `computing_core__package_stream` keyed `(rpm, platform, repository, package)`, with `role: product` and `locator: rpm:<platform>/<repository>/<package>`.
+
+The host-to-stream join is a VDR's, so no `ADDRESSES_COMPLIANCE_FINDING` is written (Q23a).
+
+#### Implementation
+
+`vex.plan_from_store` builds the plan from the store: every CVE it holds counts as observed, because the store keeps each CVE's last whole read. Each run re-sends every current claim, which is idempotent and heals a run whose submit failed. It reads the grid twice: the held `compliance_vulnerability` ids, and vuln_mosaic's current Amazon Linux statements, with every owned field, paged by key. The envelopes go out through the refresh's one GRIFT submit (`req-vuln-mosaic-refresh`).
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-vuln-mosaic-alas-vex-1 | One Statement Per Row, With Its Two Edges | Implemented | Each row of a held CVE is one current statement with one `ASSESSES` edge to the vulnerability by `vuln_id` and one `SCOPED_TO` edge to its stream, `role: product`. | `tests/test_vuln_mosaic_alas.py::TestPlan::test_one_statement_per_row_assessing_the_cve_scoped_to_its_stream` |
+| req-vuln-mosaic-alas-vex-2 | Streams Keyed By The Four Parts | Implemented | Each stream is written once per run, keyed `(ecosystem, distro, repository, name)`. | `::TestPlan::test_streams_are_keyed_by_ecosystem_distro_repository_and_name_once_each` |
+| req-vuln-mosaic-alas-vex-3 | No Justification Guessed | Implemented | `justification` is null on every statement; Amazon's word and definitions are kept in the text fields. | Q23b. `::TestPlan::test_justification_is_never_guessed_and_amazons_word_is_kept` |
+| req-vuln-mosaic-alas-vex-4 | A Changed Or Removed Claim Is Withdrawn | Implemented | For a CVE read whole, a current statement whose claim Amazon no longer makes is re-sent with every owned field as stored and `state: withdrawn`: on a status change, and for every claim when the record answers 404. | Q23c. `::TestPlan::test_a_status_change_withdraws_the_old_claim_and_writes_the_new`, `::test_an_absent_record_withdraws_every_claim_for_its_cve` |
+| req-vuln-mosaic-alas-vex-5 | Not Read Is Not Withdrawn | Implemented | A CVE not in the store keeps its statements untouched, and a statement from another producer or with another key prefix is never withdrawn. | `::TestPlan::test_a_cve_not_read_keeps_its_statements`, `::test_other_producers_and_other_keys_are_never_withdrawn` |
+| req-vuln-mosaic-alas-vex-6 | Only Held Vulnerabilities; No Finding Binding | Implemented | A CVE no `compliance_vulnerability` holds gets no statement, and no vulnerability node is created. No `ADDRESSES_COMPLIANCE_FINDING` edge is written. | `::TestPlan::test_no_statement_for_a_cve_no_vulnerability_node_holds_and_none_created`, `::test_no_addresses_edge_is_ever_written` |
 
 ### The Operator Mirror
 

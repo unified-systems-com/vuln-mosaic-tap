@@ -121,6 +121,22 @@
               "minimum": 1
             }
           }
+        },
+        "alas": {
+          "description": "Amazon Linux Security Center CVE records for the CVEs the grid holds: Amazon's severity, its own CVSS group and its per-platform package status, written as ratings and VEX statements. Off by default.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Whether the refresh fetches this source. Default false.",
+              "type": "boolean"
+            },
+            "max_age_days": {
+              "description": "A CVE's record is read again once its last check is older than this; the dataset is stale past it. Default 3.",
+              "type": "integer",
+              "minimum": 1
+            }
+          }
         }
       }
     },
