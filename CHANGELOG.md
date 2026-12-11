@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.12.3...v0.13.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* a settings file that names sources.alas is refused, with a message naming csaf_vex. Remove sources.alas; enable sources.csaf_vex with the amazon_linux feed for Amazon Linux's claims.
+
+### Features
+
+* remove the per-CVE alas source and withdraw every claim it left ([bd7de1f](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/bd7de1ffd3ab8a770a04d3df4fee928cf3ce0a44))
+
 ## [0.12.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.12.2...v0.12.3) (2026-12-11)
 
 
