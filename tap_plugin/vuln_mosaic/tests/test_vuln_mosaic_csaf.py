@@ -817,3 +817,16 @@ class TestAbsence:
             source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)  # listed again, unchanged
             dropped = FakeOpener(_unlisted_routes(404))
             assert source.refresh(_ctx(home, clock, dropped), store).counts["absent"] == 1
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-3")
+def test_a_relationship_reusing_a_product_id_is_refused() -> None:
+    """Otherwise whole and placeable: only the reused id is wrong (review round 3 on #80)."""
+
+    def reuse(d):  # type: ignore[no-untyped-def]
+        d["product_tree"]["relationships"][0]["full_product_name"]["product_id"] = "curl"
+        status = d["vulnerabilities"][0]["product_status"]
+        status["known_not_affected"] = ["curl" if p == "amzn2:curl" else p for p in status["known_not_affected"]]
+
+    with pytest.raises(IntegrityError, match="defined twice"):
+        parse(mutate(reuse))
