@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -794,3 +795,25 @@ class TestAbsence:
             assert not out.ok and f"HTTP {status}" in out.error
             assert other_url in _urls(opener) and DOC_URL not in _urls(opener)  # stopped before the next CVE
             assert {store.get(f"amazon/{c}").state for c in ids} == {source.PUBLISHED}
+
+    def test_a_document_still_served_is_checked_again_only_once_the_check_ages(self, home, clock) -> None:
+        """Newly unlisted: one GET. Still unlisted: none until max_age_days passes (review round 2 on #80)."""
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            first = FakeOpener(_unlisted_routes())
+            source.refresh(_ctx(home, clock, first), store)
+            again = FakeOpener(_unlisted_routes())
+            assert source.refresh(_ctx(home, clock, again), store).counts["unlisted_unconfirmed"] == 1
+            assert DOC_URL in _urls(first) and DOC_URL not in _urls(again)
+            later = lambda: clock() + timedelta(days=4)  # noqa: E731  past the default max_age_days of 3
+            aged = FakeOpener(_unlisted_routes(404))
+            assert source.refresh(_ctx(home, later, aged), store).counts["absent"] == 1
+            assert DOC_URL in _urls(aged)
+
+    def test_listed_again_then_unlisted_is_checked_at_once(self, home, clock) -> None:
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            source.refresh(_ctx(home, clock, FakeOpener(_unlisted_routes())), store)
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)  # listed again, unchanged
+            dropped = FakeOpener(_unlisted_routes(404))
+            assert source.refresh(_ctx(home, clock, dropped), store).counts["absent"] == 1
