@@ -14,6 +14,9 @@ from tap_plugin.vuln_mosaic.lookup import FOUND, NOT_FETCHED, REJECTED, get_nvd
 from tap_plugin.vuln_mosaic.records import nvd_primary_cvss
 from tap_plugin.vuln_mosaic.store import RecordStore
 
+#: The order the code applied before cvss_source_precedence was configurable (req-vuln-mosaic-enrich-13).
+LEGACY_ORDER = ("CNA", "CISA-ADP", "NVD")
+
 CVE = "CVE-2099-0001"
 NVD_VECTOR = "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:N/I:N/A:H"
 CHECKED = "2099-01-01T00:00:00Z"
@@ -91,7 +94,7 @@ class TestTheFallback:
     def test_the_issue_scenario_nvd_replaces_a_listed_scanner_score(self, home) -> None:
         _seed(home, "cvelist", "PUBLISHED", _cvelist())
         _seed(home, "nvd", "Analyzed", _nvd(cvssMetricV31=[_metric()]))
-        facts = facts_for(CVE, home).values
+        facts = facts_for(CVE, home, precedence=LEGACY_ORDER).values
         group = {k: facts[k] for k in ("cvss_score", "cvss_vector", "cvss_version", "cvss_source")}
         assert group == {"cvss_score": 5.5, "cvss_vector": NVD_VECTOR, "cvss_version": "3.1", "cvss_source": NVD_SOURCE}
         patch = plan_patch(SCANNER, facts, overwrite_sources=("Example scanner",))
@@ -100,25 +103,25 @@ class TestTheFallback:
 
     def test_an_unscored_node_is_filled_from_nvd_with_no_cvelist_record(self, home) -> None:
         _seed(home, "nvd", "Analyzed", _nvd(cvssMetricV31=[_metric()]))
-        assert plan_patch(dict.fromkeys(FIELDS), facts_for(CVE, home).values)["cvss_source"] == NVD_SOURCE
+        assert plan_patch(dict.fromkeys(FIELDS), facts_for(CVE, home, precedence=LEGACY_ORDER).values)["cvss_source"] == NVD_SOURCE
 
     def test_a_whole_record_metric_wins_over_nvd(self, home) -> None:
         cna = [{"cvssV3_1": {"version": "3.1", "baseScore": 7.1, "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N"}}]
         _seed(home, "cvelist", "PUBLISHED", _cvelist(cna))
         _seed(home, "nvd", "Analyzed", _nvd(cvssMetricV31=[_metric()]))
-        facts = facts_for(CVE, home).values
+        facts = facts_for(CVE, home, precedence=LEGACY_ORDER).values
         assert (facts["cvss_score"], facts["cvss_source"]) == (7.1, "CNA")
 
     def test_a_partial_record_metric_is_replaced_whole_never_mixed(self, home) -> None:
         _seed(home, "cvelist", "PUBLISHED", _cvelist([{"cvssV3_1": {"version": "3.1", "baseScore": 9.9}}]))
         _seed(home, "nvd", "Analyzed", _nvd(cvssMetricV31=[_metric()]))
-        facts = facts_for(CVE, home).values
+        facts = facts_for(CVE, home, precedence=LEGACY_ORDER).values
         assert (facts["cvss_score"], facts["cvss_vector"], facts["cvss_source"]) == (5.5, NVD_VECTOR, NVD_SOURCE)
 
     def test_nvd_without_a_vector_adds_nothing(self, home) -> None:
         _seed(home, "cvelist", "PUBLISHED", _cvelist())
         _seed(home, "nvd", "Analyzed", _nvd(cvssMetricV31=[_metric(vector=None)]))
-        assert not {k for k in facts_for(CVE, home).values if k.startswith("cvss")}
+        assert not {k for k in facts_for(CVE, home, precedence=LEGACY_ORDER).values if k.startswith("cvss")}
 
     @pytest.mark.parametrize("rejected_by", ["cvelist", "nvd"])
     def test_a_rejected_record_adds_no_nvd_score(self, home, rejected_by) -> None:
@@ -129,9 +132,9 @@ class TestTheFallback:
             _seed(home, "nvd", "Analyzed", _nvd(cvssMetricV31=[_metric()]))
         else:
             _seed(home, "nvd", "Rejected", _nvd("Rejected", cvssMetricV31=[_metric()]))
-        assert "cvss_score" not in facts_for(CVE, home).values
+        assert "cvss_score" not in facts_for(CVE, home, precedence=LEGACY_ORDER).values
 
     def test_an_identical_nvd_group_read_back_is_not_rewritten(self, home) -> None:
         _seed(home, "nvd", "Analyzed", _nvd(cvssMetricV31=[_metric()]))
         held = {**SCANNER, "cvss_score": 5.5, "cvss_vector": NVD_VECTOR, "cvss_source": NVD_SOURCE}
-        assert plan_patch(held, facts_for(CVE, home).values, overwrite_sources=(NVD_SOURCE,)) == {}
+        assert plan_patch(held, facts_for(CVE, home, precedence=LEGACY_ORDER).values, overwrite_sources=(NVD_SOURCE,)) == {}

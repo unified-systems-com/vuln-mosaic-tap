@@ -1,7 +1,8 @@
 """VulnMosaicRefreshCollector: keep the local vulnerability datasets current (req-vuln-mosaic-refresh).
 
-Registered as ``vuln_mosaic:refresh``. It writes the stores under the plugin's data directory and lands NO
-GRIFT batch. It reports only through the run context core hands to ``run(self, ctx)`` (tap 0.6.4,
+Registered as ``vuln_mosaic:refresh``. It writes the stores under the plugin's data directory, patches the
+vulnerability nodes already on the grid, and lands at most ONE GRIFT batch: the issuer rating nodes the grid
+write gathered (req-vuln-mosaic-ratings). It reports only through the run context core hands to ``run(self, ctx)`` (tap 0.6.4,
 req-tap-cares-run-report): one scope per enabled source plus the grid write, each with its terminal
 status, and each source's outcome as a diagnostic. A run in which any source failed or is stale
 concludes ``partial`` or ``failed`` naming those sources, never ``complete``.
@@ -11,10 +12,12 @@ from __future__ import annotations
 
 import functools
 import shutil
+import uuid
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from tap_plugin.vuln_mosaic.collectors.refresh.gridread import read_grid_ids
 from tap_plugin.vuln_mosaic.collectors.refresh.gridwrite import enrich_grid
+from tap_plugin.vuln_mosaic.enrich import CVSS_SOURCES, precedence_conflicts
 from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.locking import LockBusy
 from tap_plugin.vuln_mosaic.outcome import RunReport, SourceOutcome
@@ -50,6 +53,8 @@ _SITE_FINISHED = "f2d3"
 _SITE_GRID_PROBLEM = "b3eb"
 _SITE_GRID_WRITE_PROBLEM = "a576"
 _SITE_GRID_WRITE_FAILED = "3e88"
+_SITE_PRECEDENCE = "9d41"
+_SITE_STATEMENTS_REJECTED = "6b0c"
 
 _HOSTS = {
     "cvelist": cvelist.HOSTS,
@@ -64,18 +69,33 @@ _HOSTS = {
 # inside a scope key, and these are fixed words, never a host or a URL.
 _SOURCE_KIND = "source"
 _GRID_SCOPE = Scope("grid", "enrich")
+# The node-creating write: issuer ratings today, and any other node a source makes. One GRIFT batch per run.
+_STATEMENTS_SCOPE = Scope("grid", "statements")
+STATEMENTS_BATCH_NAME = "vuln_mosaic statements"
 
 
 #: The run configuration's schema (req-vuln-mosaic-enrich-10). Only the grid-write policy lives here; the dataset and
 #: mirror settings stay in the operator settings file (settings.py), because the lookups and panels read them too.
 REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
-    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v1.json",
+    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v2.json",
     "title": "vuln_mosaic refresh",
     "description": "How the refresh writes what it holds onto the grid's vulnerability records.",
     "type": "object",
     "additionalProperties": False,
-    "required": ["cvss_overwrite_sources"],
+    "required": ["cvss_overwrite_sources", "cvss_source_precedence"],
     "properties": {
+        "cvss_source_precedence": {
+            "type": "array",
+            "title": "CVSS source precedence",
+            "description": "Where this collector's CVSS score comes from, first choice first: the first of these that "
+            "offers a whole metric (score and vector) for a CVE is used. \"CNA\" is the CVE record's assigning "
+            "authority, \"CISA-ADP\" CISA's enrichment in the same record, \"NVD\" NVD's own (Primary) analysis. A "
+            "source left out is never used. Every source ranked below another must also be in CVSS sources to "
+            "overwrite, or a held score from it could never be replaced; a run refuses a configuration where it is not.",
+            "minItems": 1,
+            "uniqueItems": True,
+            "items": {"type": "string", "enum": list(CVSS_SOURCES)},
+        },
         "cvss_overwrite_sources": {
             "type": "array",
             "title": "CVSS sources to overwrite",
@@ -93,13 +113,35 @@ class VulnMosaicRefreshError(RuntimeError):
     """The run finished with a failed or stale source; ``str(exc)`` names them."""
 
 
+class PrecedenceRefusedError(RuntimeError):
+    """The configuration ranks a source over one the overwrite list does not name (req-vuln-mosaic-enrich-14)."""
+
+
+def _require_precedence(settings: dict[str, Any]) -> dict[str, Any]:
+    """Step 1->2: version 2 adds ``cvss_source_precedence``, which nothing may default (George, Q27a, 2026-12-10).
+
+    A configuration at version 1 cannot be migrated: the run refuses it and the editor shows it invalid until an
+    operator declares the order and saves it at version 2."""
+    raise ValueError("declare cvss_source_precedence (an ordered list of CNA, CISA-ADP and NVD); version 2 has no default for it")
+
+
+def precedence_problem(settings: dict[str, Any]) -> str | None:
+    """The sentence refusing a configuration whose precedence and overwrite list disagree, or None (`-14`)."""
+    conflicts = precedence_conflicts(settings["cvss_source_precedence"], settings["cvss_overwrite_sources"])
+    if not conflicts:
+        return None
+    pairs = "; ".join(f"{higher} is ranked over {lower}, but {lower} is not in cvss_overwrite_sources" for higher, lower in conflicts)
+    return f"cvss_source_precedence and cvss_overwrite_sources disagree: {pairs}. Add each to cvss_overwrite_sources, or drop it from the precedence."
+
+
 class VulnMosaicRefreshCollector(CollectorBase):
     # Configurable (req-vuln-mosaic-enrich-10): the grid-write policy, every setting required, no secret. A
     # configurable collector's configurations are an operator's (req-tap-cares-runconfig-seed-guard-2): the editor,
     # the API or a boot profile `configurations` entry, never this plugin's seed. The dataset and mirror settings
     # stay in the operator settings file.
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 1
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 2
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = REFRESH_CONFIG_SCHEMA
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {2: _require_precedence}
     # One run at a time (req-tap-cares-runconfig-concurrency-1): overlapping runs would race the same
     # grid writes, whichever configuration each runs.
     OVERLAP_WITHIN_CONFIGURATION = False
@@ -114,6 +156,12 @@ class VulnMosaicRefreshCollector(CollectorBase):
         """
         ctx.declare_no_surfaces()
         ctx.report.info(_SITE_STARTED, "RUN_STARTED", "Refreshing the local vulnerability datasets.")
+        refused = precedence_problem(self.config.settings)
+        if refused is not None:
+            # Before any source or grid work: a ranking that would silently not apply is refused, never run (-14).
+            ctx.report.set_summary(refused[:400])
+            ctx.report.error(_SITE_PRECEDENCE, "PRECEDENCE_DISAGREES_WITH_OVERWRITE", refused)
+            raise PrecedenceRefusedError(refused)
         try:
             settings = load_settings()
         except PluginDataDirectoryError as exc:
@@ -133,7 +181,8 @@ class VulnMosaicRefreshCollector(CollectorBase):
             ctx.report.declare_no_scopes()
 
         sources = tuple(self.config.settings["cvss_overwrite_sources"])  # required by the schema
-        writer = functools.partial(enrich_grid, overwrite_sources=sources)
+        precedence = tuple(self.config.settings["cvss_source_precedence"])  # required by the schema (v2)
+        writer = functools.partial(enrich_grid, overwrite_sources=sources, precedence=precedence)
         try:
             report = run_refresh(settings=settings, grid_reader=read_grid_ids, grid_writer=writer)
         except LockBusy:
@@ -159,6 +208,8 @@ class VulnMosaicRefreshCollector(CollectorBase):
                     ctx.report.scope_done(_GRID_SCOPE, "failed", reason="grid_write_failed")
                 else:
                     ctx.report.scope_done(_GRID_SCOPE, "complete")
+        if _STATEMENTS_SCOPE in scopes:
+            _submit_statements(ctx, report)
         for outcome in report.outcomes:
             _record_outcome(ctx, outcome)
             scope = Scope(_SOURCE_KIND, outcome.source)
@@ -172,6 +223,11 @@ class VulnMosaicRefreshCollector(CollectorBase):
     def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
         checks = []
         home = None
+        refused = precedence_problem(config.settings) if "cvss_source_precedence" in config.settings else None
+        if refused is not None:
+            checks.append(check_fail("PRECEDENCE_DISAGREES_WITH_OVERWRITE", refused, readiness_status=CollectorReadinessStatus.MISCONFIGURED))
+        elif "cvss_source_precedence" in config.settings:
+            checks.append(check_pass("PRECEDENCE_AGREES_WITH_OVERWRITE", "Every source ranked below another may be overwritten."))
         try:
             # Core provisions the directory at boot; the accessor creates nothing, so a missing one is reported here.
             home = resolve_home()
@@ -214,11 +270,51 @@ class VulnMosaicRefreshCollector(CollectorBase):
 
 
 def _declared_scopes(settings: Settings) -> list[Scope]:
-    """What this run will do, known before it starts: each enabled source, in run order, then the grid write."""
+    """What this run will do, known before it starts: each enabled source, in run order, then the grid writes."""
     scopes = [Scope(_SOURCE_KIND, name) for name in ORDER if settings.sources[name].enabled]
     if settings.grid.enabled and settings.grid.enrich:
-        scopes.append(_GRID_SCOPE)
+        scopes.extend((_GRID_SCOPE, _STATEMENTS_SCOPE))
     return scopes
+
+
+def statements_document(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> dict[str, Any]:
+    """One GRIFT batch of the nodes and edges the grid write gathered (req-vuln-mosaic-ratings-5)."""
+    from tap_grid.grift.upgrade import build_header
+
+    doc: dict[str, Any] = {
+        "_reserved": {},
+        "batches": [
+            {
+                "batch_entity": {"entity_id": str(uuid.uuid4()), "entity_type": "batch", "name": STATEMENTS_BATCH_NAME, "dimensions": {}},
+                "batch_node": {
+                    "source": "tap_plugin.vuln_mosaic",
+                    "name": STATEMENTS_BATCH_NAME,
+                    "description": "Issuer ratings of the vulnerabilities on the grid, from the local copies of public vulnerability data.",
+                },
+                "nodes": nodes,
+                "edges": edges,
+            }
+        ],
+    }
+    return {"metadata": build_header(doc), **doc}
+
+
+def _submit_statements(ctx: CollectionContext, report: RunReport) -> None:
+    """Land the gathered nodes in one batch. A refused batch fails its scope; the sources and patches stand."""
+    enrich = report.enrich
+    if enrich is None or enrich.raised:
+        ctx.report.scope_done(_STATEMENTS_SCOPE, "not_attempted", reason="grid_write_failed")
+        return
+    if not enrich.grift_nodes:
+        ctx.report.scope_done(_STATEMENTS_SCOPE, "complete")
+        return
+    result = ctx.submit_grift(statements_document(enrich.grift_nodes, enrich.grift_edges), on_rejection="return")
+    if result.errors:
+        text = "; ".join(str(getattr(e, "message", e)) for e in list(result.errors)[:5])[:400]
+        ctx.report.error(_SITE_STATEMENTS_REJECTED, "STATEMENTS_BATCH_REJECTED", f"The issuer ratings were not written: {text}")
+        ctx.report.scope_done(_STATEMENTS_SCOPE, "failed", reason="statements_rejected", message=text)
+    else:
+        ctx.report.scope_done(_STATEMENTS_SCOPE, "complete")
 
 
 def _scope_outcome(ctx: CollectionContext, scope: Scope, outcome: SourceOutcome) -> None:
@@ -258,6 +354,8 @@ def _record_counts(ctx: CollectionContext, report: RunReport) -> None:
         ctx.report.count("nodes_unchanged", report.enrich.unchanged)
         ctx.report.count("nodes_refused", report.enrich.failed)
         ctx.report.count("fields_written", report.enrich.fields)
+        ctx.report.count("ratings_current", report.enrich.ratings_current)
+        ctx.report.count("ratings_withdrawn", report.enrich.ratings_withdrawn)
 
 
 def _report_data(report: RunReport) -> dict[str, Any]:
@@ -276,6 +374,8 @@ def _report_data(report: RunReport) -> dict[str, Any]:
                 "lists_deferred": report.enrich.lists_deferred,
                 "stopped_early": report.enrich.stopped_early,
                 "fields": report.enrich.fields,
+                "ratings_current": report.enrich.ratings_current,
+                "ratings_withdrawn": report.enrich.ratings_withdrawn,
             }
         ),
         "sources": [o.line() for o in report.outcomes],

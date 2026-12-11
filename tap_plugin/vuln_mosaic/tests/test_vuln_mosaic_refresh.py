@@ -91,7 +91,7 @@ def test_collector_registered_with_literal_scope() -> None:  # refresh-4
     assert 'scope="vuln_mosaic"' in source and 'key="refresh"' in source
 
 
-def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwrite=("CNA",), refresh=None):
+def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwrite=("CNA",), precedence=("CNA",), refresh=None):
     """Run the collector the way core does, on a context core owns, and seal the report it built.
 
     ``run_refresh`` is replaced by one returning ``report`` (or by ``refresh``); the settings file is
@@ -106,7 +106,7 @@ def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwri
         (home / "settings.json").write_text(json.dumps(settings))
     seen: dict = {}
     monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or report))
-    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite)})
+    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence)})
     # No run behind this context: the collector is driven directly, with no CollectionJob (tap#1737).
     ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
     raised = False
@@ -134,7 +134,7 @@ def test_collector_lands_no_batch_and_a_failed_source_is_a_failed_scope(home, up
     assert "kev" in sealed.report["summary"] and ctx.report.summary == report.summary()
     assert any(e["message_code"] == "SOURCE_FAILED" for e in ctx.report.entries("error"))
     assert any(e["message_code"] == "SOURCE_REFRESHED" for e in ctx.report.entries("info"))
-    assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",)}  # the configuration reaches the write (enrich-10)
+    assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",), "precedence": ("CNA",)}  # the configuration reaches the write (enrich-10)
     assert seen["settings"].sources["kev"].enabled  # the settings the scopes were declared from are the ones run
 
 
@@ -149,7 +149,7 @@ def test_a_clean_run_concludes_complete_with_a_scope_per_enabled_source(home, mo
     )
     _, sealed, _ = collector_run(mod, monkeypatch, home, report)
     assert [(s["kind"], s["key"], s["status"]) for s in sealed.report["scopes"]] == [
-        ("source", "cvelist", "complete"), ("source", "kev", "complete"), ("source", "epss", "complete"), ("grid", "enrich", "complete"),
+        ("source", "cvelist", "complete"), ("source", "kev", "complete"), ("source", "epss", "complete"), ("grid", "enrich", "complete"), ("grid", "statements", "complete"),
     ]
     assert (sealed.status, sealed.conclusion) == ("complete", "complete")
     counts = sealed.report["counts"]["component"]
@@ -273,10 +273,11 @@ def test_the_collector_is_configurable_and_the_list_is_required() -> None:
     from tap_cares.run_configuration import check_declaration, validation_errors
 
     declaration = check_declaration(cls)
-    assert declaration.configurable and declaration.schema_version == 1
-    assert validation_errors(declaration, {"cvss_overwrite_sources": []}) == []
-    assert validation_errors(declaration, {"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"]}) == []
-    for bad in ({}, {"cvss_overwrite_sources": ["CNA", "CNA"]}, {"cvss_overwrite_sources": [""]}, {"cvss_overwrite_sources": "CNA"}, {"cvss_overwrite_sources": [], "other": 1}):
+    assert declaration.configurable and declaration.schema_version == 2
+    order = {"cvss_source_precedence": ["CNA"]}
+    assert validation_errors(declaration, {"cvss_overwrite_sources": [], **order}) == []
+    assert validation_errors(declaration, {"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"], **order}) == []
+    for bad in ({}, {"cvss_overwrite_sources": ["CNA", "CNA"], **order}, {"cvss_overwrite_sources": [""], **order}, {"cvss_overwrite_sources": "CNA", **order}, {"cvss_overwrite_sources": [], "other": 1, **order}):
         assert validation_errors(declaration, bad), bad
     assert not (PACKAGE / "grift").exists(), "no plugin seed for a configurable collector (seed-guard-2)"
 

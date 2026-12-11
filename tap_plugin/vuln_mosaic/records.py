@@ -35,6 +35,19 @@ class Ssvc:
 
 
 @dataclass(frozen=True)
+class CnaRating:
+    """A CNA's own rating of its CVE: an "other" metric in the CNA container that is not SSVC (req-vuln-mosaic-ratings).
+
+    ``rating`` is the issuer's word exactly as published, from ``content.text`` or, in the second shape seen,
+    ``content.other``; ``scale`` is the metric's ``type`` as published (often the URL of the CNA's policy)."""
+
+    org_id: str
+    issuer: str
+    rating: str
+    scale: str | None
+
+
+@dataclass(frozen=True)
 class Reference:
     url: str
     tags: tuple[str, ...]  # e.g. vendor-advisory, patch, exploit, mailing-list; empty when the record gives none
@@ -83,6 +96,8 @@ class ParsedRecord:
     references: tuple[str, ...] | None
     reference_details: tuple[Reference, ...] | None
     affected_products: tuple[AffectedProduct, ...] | None
+    # The CNA's own non-CVSS ratings; None when the record has no CNA container or the CNA names no orgId.
+    cna_ratings: tuple[CnaRating, ...] | None = None
 
 
 def _as_dict(value: object) -> dict[str, Any]:
@@ -167,6 +182,34 @@ def _ssvc(container: dict[str, Any] | None) -> Ssvc | None:
 
 def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+def _cna_ratings(cna: dict[str, Any] | None) -> tuple[CnaRating, ...] | None:
+    """Every non-SSVC "other" metric of the CNA container that carries a rating word, verbatim, in order.
+
+    Two published shapes: ``{"type": <policy URL>, "content": {"text": "Moderate"}}`` and
+    ``{"type": "unknown", "content": {"other": "<rating>"}}``. A metric with neither word is not a rating."""
+    if cna is None:
+        return None
+    meta = _as_dict(cna.get("providerMetadata"))
+    org_id, issuer = _text(meta.get("orgId")), _text(meta.get("shortName"))
+    if not org_id or not org_id.strip():
+        return None  # no stable issuer id to key the rating on
+    found: list[CnaRating] = []
+    for metric in cna.get("metrics", []) or []:
+        other = _as_dict(_as_dict(metric).get("other"))
+        kind = other.get("type")
+        if not other or kind == "ssvc":
+            continue
+        content = _as_dict(other.get("content"))
+        word = next((w for w in (content.get("text"), content.get("other")) if isinstance(w, str) and w.strip()), None)
+        if word is None:
+            continue
+        scale = kind if isinstance(kind, str) and kind.strip() else None
+        rating = CnaRating(org_id=org_id, issuer=issuer if issuer and issuer.strip() else org_id, rating=word, scale=scale)
+        if rating not in found:
+            found.append(rating)
+    return tuple(found)
 
 
 def _wildcardish(bound: str) -> bool:
@@ -283,6 +326,7 @@ def extract_record(record: dict[str, Any]) -> ParsedRecord:
         affected_products=(
             tuple(_affected_product(a) for a in affected if isinstance(a, dict)) if isinstance(affected, list) else None
         ),
+        cna_ratings=_cna_ratings(cna),
     )
 
 

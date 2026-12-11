@@ -13,8 +13,12 @@ The rules, in one place:
   configuration's ``cvss_overwrite_sources`` is replaced by ours whenever ours differs. Ours is the
   record's primary metric, whatever its version, and only a whole one (with its vector), as for a fill.
   With no whole metric of ours the held group stays: our missing fact is no evidence against theirs.
-- Where the CVE record gives no whole CVSS metric, NVD's own (Primary) metric from the held NVD store is ours,
-  with source ``NVD``; a record NVD or cvelistV5 rejected adds none (``req-vuln-mosaic-enrich-12``).
+- Which CVSS metric is ours is the run configuration's ``cvss_source_precedence``: the first of "CNA", "CISA-ADP"
+  and "NVD", in the order given, that offers a whole metric (score and vector). A source left out of the list is
+  never used. NVD's is its own (Primary) metric from the held NVD store, read only when the order reaches it; a
+  record cvelistV5 rejected adds none (``req-vuln-mosaic-enrich-12``, ``req-vuln-mosaic-enrich-13``).
+- A CNA's own non-CVSS rating is not a CVSS fact: it is carried on ``Facts.ratings`` for the grid writer, which
+  keeps it as an issuer rating node (``req-vuln-mosaic-ratings``).
 - KEV and EPSS change daily, so each is a group that is rewritten only when the local dataset is newer
   than the one the node's values came from, never because the values merely differ.
 - A KEV or EPSS dataset past its staleness limit, or never checked, adds nothing: "not listed" read from an
@@ -24,7 +28,7 @@ The rules, in one place:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,7 +49,7 @@ from tap_plugin.vuln_mosaic.lookup import (
     get_nvd,
     get_osv,
 )
-from tap_plugin.vuln_mosaic.records import CvssMetric, extract_record, nvd_primary_cvss
+from tap_plugin.vuln_mosaic.records import CISA_ADP, CnaRating, CvssMetric, ParsedRecord, extract_record, nvd_primary_cvss
 
 # Every node field this module may write. A node is read for exactly these.
 FIELDS = (
@@ -68,6 +72,11 @@ class Facts:
 
     values: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    # The CVE record's lookup state (FOUND, REJECTED, ...), None for an id that is not a CVE. The grid writer
+    # withdraws a CNA rating only where the record was read this run.
+    record_state: str | None = None
+    # The CNA's own ratings from a FOUND record; None when the record was not read or has no CNA container.
+    ratings: tuple[CnaRating, ...] | None = None
 
 
 def _clip(value: object) -> str | None:
@@ -103,12 +112,14 @@ def _score(metric: CvssMetric | None, source: str) -> dict[str, Any]:
     return out
 
 
-def _cve_facts(cve_id: str, home: Path | None, facts: Facts) -> str:
-    """The held record's facts; returns the lookup state, so a rejected record also silences NVD."""
+def _cve_facts(cve_id: str, home: Path | None, facts: Facts) -> ParsedRecord | None:
+    """The held record's facts other than CVSS; returns the parsed record, or None when none was read."""
     result = get_cve(cve_id, home=home, queue=False)
+    facts.record_state = result.state
     if result.state != FOUND or result.record is None:
-        return result.state
+        return None
     parsed = extract_record(result.record)
+    facts.ratings = parsed.cna_ratings
     title, description = _cna_text(result.record)
     values: dict[str, Any] = {"title": title, "description": description}
     values["published_at"] = _clip(parsed.date_published)
@@ -116,37 +127,54 @@ def _cve_facts(cve_id: str, home: Path | None, facts: Facts) -> str:
     values["record_url"] = f"https://cveawg.mitre.org/api/cve/{cve_id}"
     if parsed.cwes is not None:
         values["cwes"] = list(parsed.cwes)
-    primary = next((m for m in parsed.cvss or () if m.primary), None)
-    if primary is not None:
-        source = "CNA" if primary.container == "cna" else primary.container
-        values.update(_score(primary, source))
     if parsed.ssvc is not None:
         values["ssvc_exploitation"] = parsed.ssvc.exploitation
         values["ssvc_automatable"] = parsed.ssvc.automatable
         values["ssvc_technical_impact"] = parsed.ssvc.technical_impact
         values["ssvc_assessed_at"] = parsed.ssvc.timestamp
     facts.values.update({k: v for k, v in values.items() if v is not None})
-    return result.state
+    return parsed
 
 
+CNA_SOURCE = "CNA"  # the cvss_source a CNA container's metric is written with
 NVD_SOURCE = "NVD"  # the cvss_source an NVD Primary metric is written with
+#: The sources cvss_source_precedence may rank, each spelled as the cvss_source it is written with (`-13`).
+CVSS_SOURCES = (CNA_SOURCE, CISA_ADP, NVD_SOURCE)
 
 
-def _nvd_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
-    """NVD's own CVSS metric, only where the CVE record gave no whole one (`req-vuln-mosaic-enrich-12`).
+def _container_metric(parsed: ParsedRecord | None, container: str) -> CvssMetric | None:
+    """The container's first metric, which is its newest scoring version (records.py orders them so)."""
+    return next((m for m in (parsed.cvss if parsed else None) or () if m.container == container), None)
 
-    A partial group from the record (a score with no vector) is replaced whole, never mixed with NVD's."""
-    if all(facts.values.get(name) is not None for name in CVSS_GROUP):
-        return
+
+def _nvd_metric(cve_id: str, home: Path | None) -> CvssMetric | None:
     result = get_nvd(cve_id, home=home)
     if result.state != FOUND or result.record is None:
-        return  # not held, or rejected by NVD
-    ours = _score(nvd_primary_cvss(result.record), NVD_SOURCE)
-    if "cvss_vector" not in ours:
-        return  # NVD's metric is not whole either: what the record gave stays as it was
-    for name in CVSS_GROUP:
-        facts.values.pop(name, None)
-    facts.values.update(ours)
+        return None  # not held, or rejected by NVD
+    return nvd_primary_cvss(result.record)
+
+
+def _cvss_facts(cve_id: str, home: Path | None, parsed: ParsedRecord | None, precedence: Sequence[str], facts: Facts) -> None:
+    """Ours is the first source in ``precedence`` that offers a whole metric (`req-vuln-mosaic-enrich-13`).
+
+    Whole means a score in range and a vector, the test a fill applies (`-2`), so a partial metric never shadows a
+    whole one further down the order and the group written is always one observation. NVD is read only when the
+    order reaches it. A record cvelistV5 rejected adds none, NVD's included (`-12`)."""
+    if facts.record_state == REJECTED:
+        return
+    for source in precedence:
+        if source == CNA_SOURCE:
+            metric = _container_metric(parsed, "cna")
+        elif source == CISA_ADP:
+            metric = _container_metric(parsed, CISA_ADP)
+        elif source == NVD_SOURCE:
+            metric = _nvd_metric(cve_id, home)
+        else:
+            raise ValueError(f"cvss_source_precedence names {source!r}, which is not one of {', '.join(CVSS_SOURCES)}")
+        ours = _score(metric, source)
+        if "cvss_vector" in ours:
+            facts.values.update(ours)
+            return
 
 
 def _kev_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
@@ -213,12 +241,14 @@ def _osv_facts(osv_id: str, home: Path | None, facts: Facts) -> None:
     facts.values.update({k: v for k, v in values.items() if v is not None})
 
 
-def facts_for(vuln_id: str, home: Path | None = None) -> Facts:
-    """Everything the local datasets hold about ``vuln_id`` that a node could carry. Reads, never writes."""
+def facts_for(vuln_id: str, home: Path | None = None, *, precedence: Sequence[str]) -> Facts:
+    """Everything the local datasets hold about ``vuln_id`` that a node could carry. Reads, never writes.
+
+    ``precedence`` is the run configuration's ``cvss_source_precedence``, required: nothing defaults it (`-13`)."""
     facts = Facts()
     if CVE_ID_RE.fullmatch(vuln_id):
-        if _cve_facts(vuln_id, home, facts) != REJECTED:
-            _nvd_facts(vuln_id, home, facts)
+        parsed = _cve_facts(vuln_id, home, facts)
+        _cvss_facts(vuln_id, home, parsed, precedence, facts)
         _kev_facts(vuln_id, home, facts)
         _epss_facts(vuln_id, home, facts)
     elif GHSA_ID_RE.fullmatch(vuln_id):
@@ -312,3 +342,16 @@ def plan_patch(
         if any(current.get(name) != value for name, value in group.items()):
             patch.update(group)
     return patch
+
+
+def precedence_conflicts(precedence: Sequence[str], overwrite_sources: Collection[str]) -> list[tuple[str, str]]:
+    """Every pair ``(higher, lower)`` the precedence ranks where ``lower`` is not in ``cvss_overwrite_sources``.
+
+    Ranking X over Y promises that X replaces a held Y group; the overwrite list is what permits a replacement
+    (`-8`), so without Y in it the ranking would silently not apply (`req-vuln-mosaic-enrich-14`). Empty: agree."""
+    return [
+        (higher, lower)
+        for i, higher in enumerate(precedence)
+        for lower in precedence[i + 1 :]
+        if lower not in overwrite_sources
+    ]

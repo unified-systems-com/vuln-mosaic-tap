@@ -18,6 +18,9 @@ from tap_plugin.vuln_mosaic.store import RecordStore
 from .conftest import LOG4SHELL, FakeOpener, fetcher_for
 from .test_vuln_mosaic_panel import seed
 
+#: The order the code applied before cvss_source_precedence was configurable (req-vuln-mosaic-enrich-13).
+LEGACY_ORDER = ("CNA", "CISA-ADP", "NVD")
+
 EMPTY = {name: None for name in FIELDS}
 TOCTOU = "GHSA-fmf4-pr35-46c2"
 
@@ -33,7 +36,7 @@ def home(data_home):
 
 def test_facts_for_a_cve_carry_record_kev_and_epss(home) -> None:  # enrich-1
     seed(home)
-    v = facts_for(LOG4SHELL, home).values
+    v = facts_for(LOG4SHELL, home, precedence=LEGACY_ORDER).values
     assert v["cvss_score"] == 10.0 and v["cvss_version"] == "3.1" and v["cvss_source"] == "CISA-ADP"
     assert v["cvss_vector"].startswith("CVSS:3.1/") and v["cwes"] == ["CWE-502", "CWE-400", "CWE-20"]
     assert (v["ssvc_exploitation"], v["ssvc_automatable"], v["ssvc_technical_impact"]) == ("active", "yes", "total")
@@ -46,21 +49,21 @@ def test_facts_for_a_cve_carry_record_kev_and_epss(home) -> None:  # enrich-1
 
 
 def test_nothing_held_means_no_facts(home) -> None:  # enrich-1
-    assert facts_for(LOG4SHELL, home).values == {}
-    assert facts_for("not an id", home).values == {}
+    assert facts_for(LOG4SHELL, home, precedence=LEGACY_ORDER).values == {}
+    assert facts_for("not an id", home, precedence=LEGACY_ORDER).values == {}
 
 
 def test_a_stale_or_unchecked_kev_and_epss_say_nothing(home) -> None:  # enrich-3
     seed(home, checked="2020-01-01T00:00:00Z")  # far past the three-day limit
-    v = facts_for(LOG4SHELL, home).values
+    v = facts_for(LOG4SHELL, home, precedence=LEGACY_ORDER).values
     assert "kev" not in v and "epss_score" not in v and v["cvss_score"] == 10.0, "the record itself still counts"
 
 
 def test_not_listed_is_a_fact_only_from_a_fresh_catalog(home) -> None:  # enrich-3
     seed(home, cve_id="CVE-2022-0001")
-    v = facts_for("CVE-2022-0001", home).values
+    v = facts_for("CVE-2022-0001", home, precedence=LEGACY_ORDER).values
     assert v["kev"] is True  # the seed lists its own id; use a different id for not-listed
-    other = facts_for(LOG4SHELL, home).values  # held nowhere: no record, but the catalogs are fresh
+    other = facts_for(LOG4SHELL, home, precedence=LEGACY_ORDER).values  # held nowhere: no record, but the catalogs are fresh
     assert other["kev"] is False and other["kev_catalog_version"] == "2026.10.15" and "kev_added" not in other
 
 
@@ -68,7 +71,7 @@ def test_a_rejected_record_adds_nothing(home) -> None:  # enrich-4
     with RecordStore.open_writer(home, "cvelist") as store:
         store.put(LOG4SHELL, "REJECTED", None, b"{}")
         store.set_facts(as_of="2099-01-01T00:00:00Z", checked_at="2099-01-01T00:00:00Z", source_version="x", fetched_at="2099-01-01T00:00:00Z")
-    assert "cvss_score" not in facts_for(LOG4SHELL, home).values
+    assert "cvss_score" not in facts_for(LOG4SHELL, home, precedence=LEGACY_ORDER).values
 
 
 def _advisory(**over) -> bytes:
@@ -89,7 +92,7 @@ def _seed_ghsa(home, state="PUBLISHED", raw=None) -> None:
 
 def test_facts_for_a_ghsa_only_node(home) -> None:  # enrich-1
     _seed_ghsa(home)
-    v = facts_for(TOCTOU, home).values
+    v = facts_for(TOCTOU, home, precedence=LEGACY_ORDER).values
     assert v["cwes"] == ["CWE-506"] and v["cvss_score"] == 9.8 and v["cvss_source"] == "GitHub advisory"
     assert v["title"] == "A summary" and v["record_url"] == f"https://github.com/advisories/{TOCTOU}"
     assert "kev" not in v and "epss_score" not in v, "KEV and EPSS are keyed by CVE id"
@@ -97,12 +100,12 @@ def test_facts_for_a_ghsa_only_node(home) -> None:  # enrich-1
 
 def test_a_withdrawn_advisory_adds_nothing(home) -> None:  # enrich-4
     _seed_ghsa(home, state="WITHDRAWN", raw=_advisory(withdrawn="2026-09-03T00:00:00Z"))
-    assert facts_for(TOCTOU, home).values == {}
+    assert facts_for(TOCTOU, home, precedence=LEGACY_ORDER).values == {}
 
 
 def test_a_v4_only_advisory_leaves_the_score_unwritten(home) -> None:  # enrich-1: never a guessed number
     _seed_ghsa(home, raw=_advisory(severity=[{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]))
-    v = facts_for(TOCTOU, home).values
+    v = facts_for(TOCTOU, home, precedence=LEGACY_ORDER).values
     assert "cvss_score" not in v and v["cwes"] == ["CWE-506"]
 
 
@@ -204,7 +207,7 @@ def test_with_no_whole_metric_of_ours_the_listed_score_stays() -> None:
 @pytest.mark.spec("req-vuln-mosaic-enrich-8")
 def test_the_grid_write_carries_the_overwrite(home) -> None:
     grid = Grid([_row(1, **{k: QUALYS[k] for k in OURS})])
-    facts = lambda _id, _home: SimpleNamespace(values=dict(OURS))  # noqa: E731
+    facts = lambda _id, _home, **_: SimpleNamespace(values=dict(OURS), record_state=None, ratings=None)  # noqa: E731
     out = run_write(grid, home, facts=facts, overwrite=LISTED)
     assert out.patched == 1
     (ops, _), = grid.batches
@@ -289,13 +292,13 @@ class Grid:
         return SimpleNamespace(success=not bad, results=results, errors=[])
 
 
-def _facts(_id, _home):
-    return SimpleNamespace(values={"cwes": ["CWE-506"], "title": "T"})
+def _facts(_id, _home, **_):
+    return SimpleNamespace(values={"cwes": ["CWE-506"], "title": "T"}, record_state=None, ratings=None)
 
 
 def run_write(grid, home, settings=None, facts=_facts, overwrite=()):
     return gridwrite.enrich_grid(
-        parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, facts=facts, overwrite_sources=overwrite
+        parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, facts=facts, overwrite_sources=overwrite, precedence=LEGACY_ORDER
     )
 
 
@@ -381,9 +384,9 @@ def test_a_node_whose_id_is_not_an_id_is_never_looked_up(home) -> None:  # enric
 
 
 def test_unwritable_nodes_do_not_starve_the_ones_after_them(home) -> None:  # enrich-6
-    def facts(vuln_id, h):
+    def facts(vuln_id, h, **_):
         # the first three nodes can only ever be given a list fact; the later ones can be given a title
-        return SimpleNamespace(values={"cwes": ["CWE-506"]} if vuln_id < "CVE-2026-00004" else {"title": "T"})
+        return SimpleNamespace(values={"cwes": ["CWE-506"]} if vuln_id < "CVE-2026-00004" else {"title": "T"}, record_state=None, ratings=None)
 
     grid = Grid([_row(n) for n in range(1, 9)], list_bug=True)
     out = run_write(grid, home, {"grid": {"enrich": {"max_nodes_per_run": 2}}}, facts=facts)
@@ -408,6 +411,7 @@ def test_the_grid_is_read_lazily_not_all_at_once(home, monkeypatch) -> None:  # 
         batch=grid.batch,
         facts=_facts,
         overwrite_sources=(),
+        precedence=LEGACY_ORDER,
     )
     assert out.patched == 1 and len(pages) == 1, "stopped at the bound without reading the rest of the grid"
 
@@ -429,7 +433,7 @@ def test_an_unreadable_type_is_named_and_nothing_is_written(home) -> None:  # en
         raise LookupError("unknown entity type")
 
     out = gridwrite.enrich_grid(
-        parse_settings({}), home, execute=execute, batch=lambda *a, **k: pytest.fail("wrote"), overwrite_sources=()
+        parse_settings({}), home, execute=execute, batch=lambda *a, **k: pytest.fail("wrote"), overwrite_sources=(), precedence=LEGACY_ORDER
     )
     assert out.patched == 0 and out.problems and "LookupError" in out.problems[0]
     assert out.broken, "no configured type could be read: the run is not clean"
@@ -444,7 +448,7 @@ def test_one_unreadable_type_among_readable_ones_is_only_a_warning(home) -> None
         return grid.execute(query, inputs)
 
     settings = parse_settings({"grid": {"vulnerability_types": ["bad__type", "compliance_core__compliance_vulnerability"]}})
-    out = gridwrite.enrich_grid(settings, home, execute=execute, batch=grid.batch, facts=_facts, overwrite_sources=())
+    out = gridwrite.enrich_grid(settings, home, execute=execute, batch=grid.batch, facts=_facts, overwrite_sources=(), precedence=LEGACY_ORDER)
     assert out.patched == 1 and out.problems and not out.broken
 
 
@@ -495,7 +499,11 @@ def test_a_broken_write_phase_fails_the_grid_scope(data_home, monkeypatch) -> No
     settings = {"sources": {n: {"enabled": False} for n in ("cvelist", "kev", "epss")}}
     report = RunReport(enrich=EnrichResult(raised=True, problems=["grid write: RuntimeError: no"]))
     ctx, sealed, _ = collector_run(mod, monkeypatch, data_home, report, settings=settings, overwrite=())
-    assert sealed.report["scopes"] == [{"kind": "grid", "key": "enrich", "status": "failed", "reason": "grid_write_failed"}]
+    assert sealed.report["scopes"] == [
+        {"kind": "grid", "key": "enrich", "status": "failed", "reason": "grid_write_failed"},
+        # the ratings ride on the write phase that failed, so they were never tried (ratings-5)
+        {"kind": "grid", "key": "statements", "status": "not_attempted", "reason": "grid_write_failed"},
+    ]
     assert (sealed.conclusion, sealed.conclusion_reason) == ("failed", "scope_failed")
     assert "grid write failed" in sealed.report["summary"]
     assert any(e["message_code"] == "GRID_WRITE_FAILED" for e in ctx.report.entries("error"))
@@ -559,6 +567,6 @@ def test_kev_and_epss_read_back_as_text_plan_nothing_for_the_same_stamp() -> Non
 @pytest.mark.spec("req-vuln-mosaic-enrich-11")
 def test_a_second_run_over_an_identical_listed_group_writes_nothing(home) -> None:
     grid = Grid([_row(1, **{**{k: QUALYS[k] for k in OURS}, **OURS, "cvss_score": str(OURS["cvss_score"])})])
-    facts = lambda _id, _home: SimpleNamespace(values=dict(OURS))  # noqa: E731
+    facts = lambda _id, _home, **_: SimpleNamespace(values=dict(OURS), record_state=None, ratings=None)  # noqa: E731
     out = run_write(grid, home, facts=facts, overwrite=LISTED)
     assert out.patched == 0 and out.unchanged == 1 and grid.batches == []

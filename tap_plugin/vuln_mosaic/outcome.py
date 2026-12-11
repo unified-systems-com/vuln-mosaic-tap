@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from tap_plugin.vuln_mosaic.fetch import Fetcher
 from tap_plugin.vuln_mosaic.gitops import Git
@@ -33,6 +34,12 @@ class EnrichResult:
     lists_deferred: int = 0  # nodes whose list-valued facts (cwes) the grid's patch could not take
     fields: int = 0
     problems: list[str] = field(default_factory=list)
+    # GRIFT node and edge objects this run asks to land in one batch beside the patches (req-vuln-mosaic-ratings):
+    # the issuer ratings, and anything else a source makes nodes of. The collector submits them once.
+    grift_nodes: list[dict[str, Any]] = field(default_factory=list)
+    grift_edges: list[dict[str, Any]] = field(default_factory=list)
+    ratings_current: int = 0
+    ratings_withdrawn: int = 0
 
 
     @property

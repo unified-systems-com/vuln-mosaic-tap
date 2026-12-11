@@ -6,11 +6,12 @@ name = "TAP Vuln Mosaic"
 description = "Local copies of public vulnerability data — CVE records, CISA KEV, EPSS, NVD and OSV — kept as files and SQLite stores so a running instance makes no lookups at use time. Collects only; it never scans, matches or writes findings."
 
 # No other plugin is imported (req-vuln-mosaic-wanted-4): consumers write a plain file or the
-# collector reads vulnerability ids off the grid, and a read function serves them. The one
-# vocabulary reference is an entity-type slug held as a setting string (grid.vulnerability_types,
-# default compliance_core__compliance_vulnerability, req-vuln-mosaic-wanted-7); a type that is not
-# installed is named in the run record and skipped, so this is not a dependency.
-depends_on = []
+# collector reads vulnerability ids off the grid, and a read function serves them. The vulnerability
+# types it reads are a setting (grid.vulnerability_types, default compliance_core__compliance_vulnerability,
+# req-vuln-mosaic-wanted-7); a configured type that is not installed is named in the run record and skipped.
+depends_on = [
+  { slug = "compliance_core", min_version = "0.9.5", note = "req-vuln-mosaic-ratings: the refresh writes compliance_core__compliance_vulnerability_rating nodes and their RATES_COMPLIANCE_VULNERABILITY__compliance_core edges, by slug through GRIFT, never imported; no pyproject dependency. 0.9.5 is the first release with the rating node (compliance-core-tap#133). Declared rather than skipped when absent, so a grid on an older compliance_core fails loudly instead of silently getting no ratings (atc2, 2026-12-10; explicit over silent, Q85c)." },
+]
 
 # The plugin's working directory, owned and provisioned by core (tap's spec-tap-plugin-data-directory.md;
 # req-vuln-mosaic-data-home). The plugin asks tap_plugins.data_dir("vuln_mosaic") for the path and keeps no
@@ -45,8 +46,8 @@ status = "compatible"
 
 [[boot.records]]
 name = "ci"
-description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (empty) + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "a23d51cfe77458f0a32e11d7942027a63958b5f3d748ec50d29c64ab8080bda6"
+description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (compliance_core) + self, offline, credential-free. The consumer flips self to editable."
+sha256 = "f1993f6756af66c09c392d404ab47f2bb3c238521990705e834e260a05904b86"
 
 # No seeded data. The refresh collector is configurable (req-vuln-mosaic-enrich-10), so its configurations and
 # the schedules that target them are an operator's (req-tap-cares-runconfig-seed-guard-2), never this plugin's.
