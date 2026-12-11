@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.12.1...v0.12.2) (2026-12-11)
+
+
+### Features
+
+* **csaf:** read Amazon Linux's CSAF VEX feed into VEX statements and CVSS ratings ([59e64b5](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/59e64b591ea74262aab84c779529d17490c2499f))
+* **csaf:** read Amazon Linux's CSAF VEX feed into VEX statements and CVSS ratings ([3214d7e](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/3214d7e21e8a8ef2dc9e5bf67ad600090fc1487f))
+
+
+### Bug Fixes
+
+* **csaf:** fail closed on any document shape; tie fixed binaries to their advisory's source; pin the Amazon mapper to Amazon's host ([148e14a](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/148e14a576a00ee6b502c4f79313d6abd6421240))
+* **csaf:** refuse a document that states no product status ([c3df075](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c3df075090c96b114d271aa4ff793eca14d8ed14))
+* **csaf:** refuse an undeclared platform; write one claim once across feeds ([32e29f8](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/32e29f8237d77a01d93ce50f01f434d7956245f1))
+
 ## [0.12.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.12.0...v0.12.1) (2026-12-11)
 
 
