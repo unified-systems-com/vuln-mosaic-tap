@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -306,6 +307,10 @@ class TestParse:
             lambda d: d["product_tree"]["relationships"][0].update(category="optional_component_of"),
             lambda d: d["product_tree"]["relationships"][0].update(relates_to_product_reference="not-amazon-linux"),
             lambda d: d["vulnerabilities"][0].update(product_status={}),
+            lambda d: d["product_tree"]["relationships"].append(copy.deepcopy(d["product_tree"]["relationships"][0])),
+            lambda d: d["product_tree"]["branches"][0]["branches"].append(
+                copy.deepcopy(d["product_tree"]["branches"][0]["branches"][-1])
+            ),
             lambda d: d["vulnerabilities"][0].update(product_status={"fixed": [], "known_affected": []}),
             lambda d: d["product_tree"]["branches"][0]["branches"][-1]["product"].update(
                 product_identification_helper={"purl": "pkg:rpm/redhat/curl"}
@@ -419,15 +424,15 @@ def _urls(opener: FakeOpener) -> list[str]:
 
 @pytest.mark.spec("req-vuln-mosaic-csaf-vex-2")
 class TestSource:
-    def test_reads_held_cves_only_and_unlisted_is_absent(self, home, clock) -> None:
+    def test_reads_held_cves_only_and_an_unlisted_unheld_cve_is_left_unobserved(self, home, clock) -> None:
         opener = FakeOpener(_routes())
         with _store(home) as store:
             out = source.refresh(_ctx(home, clock, opener, ids=(CVE, "CVE-2099-0001", "GHSA-2222-3333-4444")), store)
             assert out.ok, out.error
             assert _urls(opener) == [METADATA_URL, VEX_DIR + "changes.csv", DOC_URL, DOC_URL + ".sha512"]
-            assert (out.counts["published"], out.counts["absent"]) == (1, 1)
+            assert (out.counts["published"], out.counts["absent"], out.counts["unlisted_unconfirmed"]) == (1, 0, 1)
             assert store.get(f"amazon/{CVE}").date_updated == "2026-12-11T10:00:00Z"
-            assert store.get("amazon/CVE-2099-0001").state == source.ABSENT
+            assert store.get("amazon/CVE-2099-0001") is None  # no known path, so nothing can prove it absent (Q46b)
             assert source.stored_publisher(store, _settings().sources["csaf_vex"].feeds[0]) == AMAZON
 
     def test_an_unchanged_document_is_not_fetched_again(self, home, clock) -> None:
@@ -486,8 +491,8 @@ class TestSourceIntegrity:
         bad = mutate(lambda d: d["product_tree"].update(relationships=[None]))
         with _store(home) as store:
             out = source.refresh(_ctx(home, clock, FakeOpener(_routes(body=bad)), ids=(CVE, "CVE-2099-0001")), store)
-            assert (out.counts["quarantined"], out.counts["absent"]) == (1, 1)
-            assert store.get(f"amazon/{CVE}") is None and store.get("amazon/CVE-2099-0001").state == source.ABSENT
+            assert (out.counts["quarantined"], out.counts["unlisted_unconfirmed"]) == (1, 1)
+            assert store.get(f"amazon/{CVE}") is None
 
 
 # -- the plan and the cut-over --------------------------------------------------------------------------------
@@ -703,3 +708,125 @@ def test_the_cut_over_lands_on_a_real_grid() -> None:
         f"alas:{CVE}": "withdrawn",
         f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{CVE}": "current",
     }
+
+
+# -- absence is proved by the document's own 404, never by the list alone (Q46b) ------------------------------
+
+
+def _unlisted_routes(doc_status: int | None = None) -> dict:
+    """A second run whose change list leaves the CVE out; its held document answers 200 or ``doc_status``."""
+    routes = _routes()
+    routes[VEX_DIR + "changes.csv"] = (_changes(("2024/cve-2024-6387.json", "2024-07-04T00:00:00Z")), {})
+    if doc_status is not None:
+        routes[DOC_URL] = doc_status
+    return routes
+
+
+def _csaf_current() -> list[dict]:
+    return _current(vex_csaf.plan([parse(doc())], OBSERVED, [], [CVE]))
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-8")
+class TestAbsence:
+    def test_a_truncated_list_withdraws_nothing(self, home, clock) -> None:
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            opener = FakeOpener(_unlisted_routes())
+            out = source.refresh(_ctx(home, clock, opener), store)
+            assert DOC_URL in _urls(opener) and DOC_URL + ".sha512" not in _urls(opener)  # one GET, to check it
+            assert (out.counts["absent"], out.counts["unlisted_unconfirmed"]) == (0, 1)
+            assert store.get(f"amazon/{CVE}").state == source.PUBLISHED
+        enriched = _enrich(home, CsafGrid(statements=_csaf_current()))
+        assert enriched.vex_withdrawn == 0 and enriched.vex_current == 3
+
+    def test_an_empty_list_withdraws_nothing(self, home, clock) -> None:
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            routes = _routes()
+            routes[VEX_DIR + "changes.csv"] = (b"", {})
+            source.refresh(_ctx(home, clock, FakeOpener(routes)), store)
+            assert store.get(f"amazon/{CVE}").state == source.PUBLISHED
+        assert _enrich(home, CsafGrid(statements=_csaf_current())).vex_withdrawn == 0
+
+    def test_a_real_404_of_its_own_path_withdraws(self, home, clock) -> None:
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            out = source.refresh(_ctx(home, clock, FakeOpener(_unlisted_routes(404))), store)
+            assert out.ok and out.counts["absent"] == 1 and store.get(f"amazon/{CVE}").state == source.ABSENT
+            again = FakeOpener(_unlisted_routes(404))
+            source.refresh(_ctx(home, clock, again), store)
+            assert DOC_URL not in _urls(again)  # once absent, not asked again while unlisted
+        enriched = _enrich(home, CsafGrid(statements=_csaf_current()))
+        assert (enriched.vex_withdrawn, enriched.vex_current) == (3, 0)
+
+    @pytest.mark.parametrize("status", [500, 403])
+    def test_a_check_that_does_not_answer_404_withdraws_nothing(self, home, clock, status) -> None:
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            out = source.refresh(_ctx(home, clock, FakeOpener(_unlisted_routes(status))), store)
+            assert not out.ok and store.get(f"amazon/{CVE}").state == source.PUBLISHED
+
+    def test_a_held_document_with_no_known_path_is_kept_without_a_request(self, home, clock) -> None:
+        """A document stored before its path was recorded cannot be checked, so it stays as held."""
+        feed = _settings().sources["csaf_vex"].feeds[0]
+        with _store(home) as store:
+            with store.transaction():
+                store.put(source.record_id(feed, CVE), source.PUBLISHED, "2026-12-11T10:00:00Z", doc())
+            opener = FakeOpener(_unlisted_routes(404))
+            out = source.refresh(_ctx(home, clock, opener), store)
+            assert DOC_URL not in _urls(opener) and out.counts["unlisted_unconfirmed"] == 1
+            assert store.get(f"amazon/{CVE}").state == source.PUBLISHED
+
+    @pytest.mark.parametrize("status", [403, 429])
+    def test_a_refusal_while_checking_stops_the_run_before_the_next_cve(self, home, clock, status) -> None:
+        """The check GET goes through the same refusal path as every other request (review round 1 on #80)."""
+        other_url = VEX_DIR + "2024/cve-2024-6387.json"
+        first = _routes()
+        first[other_url] = (doc("CVE-2024-6387"), {})
+        first[other_url + ".sha512"] = (sha(doc("CVE-2024-6387")), {})
+        ids = ("CVE-2024-6387", CVE)
+        with _store(home) as store:
+            assert source.refresh(_ctx(home, clock, FakeOpener(first), ids=ids), store).counts["published"] == 2
+            second = _routes()
+            second[VEX_DIR + "changes.csv"] = (b"", {})
+            second[other_url] = status
+            opener = FakeOpener(second)
+            out = source.refresh(_ctx(home, clock, opener, ids=ids), store)
+            assert not out.ok and f"HTTP {status}" in out.error
+            assert other_url in _urls(opener) and DOC_URL not in _urls(opener)  # stopped before the next CVE
+            assert {store.get(f"amazon/{c}").state for c in ids} == {source.PUBLISHED}
+
+    def test_a_document_still_served_is_checked_again_only_once_the_check_ages(self, home, clock) -> None:
+        """Newly unlisted: one GET. Still unlisted: none until max_age_days passes (review round 2 on #80)."""
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            first = FakeOpener(_unlisted_routes())
+            source.refresh(_ctx(home, clock, first), store)
+            again = FakeOpener(_unlisted_routes())
+            assert source.refresh(_ctx(home, clock, again), store).counts["unlisted_unconfirmed"] == 1
+            assert DOC_URL in _urls(first) and DOC_URL not in _urls(again)
+            later = lambda: clock() + timedelta(days=4)  # noqa: E731  past the default max_age_days of 3
+            aged = FakeOpener(_unlisted_routes(404))
+            assert source.refresh(_ctx(home, later, aged), store).counts["absent"] == 1
+            assert DOC_URL in _urls(aged)
+
+    def test_listed_again_then_unlisted_is_checked_at_once(self, home, clock) -> None:
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            source.refresh(_ctx(home, clock, FakeOpener(_unlisted_routes())), store)
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)  # listed again, unchanged
+            dropped = FakeOpener(_unlisted_routes(404))
+            assert source.refresh(_ctx(home, clock, dropped), store).counts["absent"] == 1
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-3")
+def test_a_relationship_reusing_a_product_id_is_refused() -> None:
+    """Otherwise whole and placeable: only the reused id is wrong (review round 3 on #80)."""
+
+    def reuse(d):  # type: ignore[no-untyped-def]
+        d["product_tree"]["relationships"][0]["full_product_name"]["product_id"] = "curl"
+        status = d["vulnerabilities"][0]["product_status"]
+        status["known_not_affected"] = ["curl" if p == "amzn2:curl" else p for p in status["known_not_affected"]]
+
+    with pytest.raises(IntegrityError, match="defined twice"):
+        parse(mutate(reuse))

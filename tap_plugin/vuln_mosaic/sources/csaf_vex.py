@@ -8,8 +8,10 @@ Per feed and run (design vuln-mosaic-tap#74; George via atc2, Q33a/b, Q35, Q36a,
    it and never built from the CVE id, because the directory year is not always the CVE's.
 3. For each CVE the grid holds (req-vuln-mosaic-wanted-7): listed and changed since the stored copy, one GET of the
    document and one of its ``.sha512``, and the document is checked against it before it is read; listed and
-   unchanged, no request; not listed, the publisher has no document, kept as ``absent`` so statements made
-   from an earlier one are withdrawn.
+   unchanged, no request. Not listed is not proof of absence, since the list carries no digest or signature
+   (George via atc2, Q46b, 2026-12-11): a CVE whose document is held is ``absent`` only when that document's own
+   path answers 404, one GET per newly unlisted CVE, and only then are statements made from it withdrawn. A CVE
+   never held has no known path, so an unlisted one is left unobserved and nothing is withdrawn for it.
 
 One request at a time, with no pacing or cap (Q35a, Q35b). A 403 or 429 stops the source for the run. A document
 that fails its digest or cannot be read whole is quarantined and the held copy kept, so a failure never reads as a
@@ -30,8 +32,8 @@ from tap_plugin.vuln_mosaic.ids import validate_cve_id
 from tap_plugin.vuln_mosaic.integrity import MAX_RECORD_BYTES, IntegrityError
 from tap_plugin.vuln_mosaic.outcome import RunContext, SourceOutcome
 from tap_plugin.vuln_mosaic.settings import CsafFeed, Settings
-from tap_plugin.vuln_mosaic.staleness import is_stale, to_iso
-from tap_plugin.vuln_mosaic.store import RecordStore
+from tap_plugin.vuln_mosaic.staleness import is_stale, parse_time, to_iso
+from tap_plugin.vuln_mosaic.store import RecordStore, StoredRecord
 
 SOURCE = "csaf_vex"
 PUBLISHED = "published"
@@ -47,6 +49,16 @@ class Refused(Exception):
 
 def record_id(feed: CsafFeed, cve_id: str) -> str:
     return f"{feed.name}/{cve_id}"
+
+
+def path_key(feed: CsafFeed, cve_id: str) -> str:
+    """Where the held document was served from: the only path a 404 can prove absent (Q46b)."""
+    return f"path:{record_id(feed, cve_id)}"
+
+
+def checked_key(feed: CsafFeed, cve_id: str) -> str:
+    """When an unlisted held document was last found still served; empty once the CVE is listed again."""
+    return f"unlisted_checked:{record_id(feed, cve_id)}"
 
 
 def namespace_key(feed: CsafFeed) -> str:
@@ -87,7 +99,15 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
         outcome.ok, outcome.error = False, "a CSAF mirror import is not implemented"
         return outcome
     ids = sorted({i for i in ctx.grid_ids if _is_cve(i)})
-    counts = {"published": 0, "absent": 0, "unchanged": 0, "failed": 0, "quarantined": 0, "feeds_failed": 0}
+    counts = {
+        "published": 0,
+        "absent": 0,
+        "unchanged": 0,
+        "failed": 0,
+        "quarantined": 0,
+        "feeds_failed": 0,
+        "unlisted_unconfirmed": 0,  # not listed, but not shown absent by a 404 of its own path: nothing withdrawn
+    }
     refused: str | None = None
     for feed in cfg.feeds:
         try:
@@ -136,11 +156,11 @@ def _refresh_feed(
         held = store.get(key)
         change = changes.get(cve_id)
         if change is None:
-            if held is None or held.state != ABSENT:
-                with store.transaction():
-                    store.put(key, ABSENT, None, b"")
-            counts["absent"] += 1
+            _unlisted(ctx, fetcher, store, feed, cve_id, held, counts, outcome)
             continue
+        if store.get_meta(checked_key(feed, cve_id)):  # listed again: a later omission is new, and checked at once
+            with store.transaction():
+                store.set_meta(checked_key(feed, cve_id), "")
         if held is not None and held.state == PUBLISHED and held.date_updated == change.changed_at:
             counts["unchanged"] += 1
             continue
@@ -163,7 +183,55 @@ def _refresh_feed(
             continue
         with store.transaction():
             store.put(key, PUBLISHED, change.changed_at, raw)
+            store.set_meta(path_key(feed, cve_id), change.path)
         counts["published"] += 1
+
+
+def _unlisted(
+    ctx: RunContext,
+    fetcher: Fetcher,
+    store: RecordStore,
+    feed: CsafFeed,
+    cve_id: str,
+    held: StoredRecord | None,
+    counts: dict[str, int],
+    outcome: SourceOutcome,
+) -> None:
+    """A held CVE the change list leaves out. The list alone never withdraws (Q46b): a held document is absent only
+    when its own path answers 404; a document still served, or a CVE with no held document or no known path, stays
+    as it is. A refusal stops the run like any other. A document found still served is checked again only once that
+    check is older than the source's ``max_age_days``, so a CVE left unlisted is one GET when newly unlisted and
+    one per age period after, never one per run (review round 2 on #80)."""
+    if held is not None and held.state == ABSENT:
+        counts["absent"] += 1
+        return
+    path = store.get_meta(path_key(feed, cve_id)) if held is not None else None
+    if path is None:
+        counts["unlisted_unconfirmed"] += 1
+        return
+    last = store.get_meta(checked_key(feed, cve_id))
+    if (
+        last
+        and parse_time(last) is not None
+        and not is_stale(last, ctx.settings.sources[SOURCE].max_age_days, ctx.now())
+    ):
+        counts["unlisted_unconfirmed"] += 1
+        return
+    try:
+        _get(fetcher, feed.vex_directory_url + path)
+    except FetchError as exc:
+        if exc.status == 404:
+            with store.transaction():
+                store.put(record_id(feed, cve_id), ABSENT, None, b"")
+            counts["absent"] += 1
+            return
+        counts["failed"] += 1
+        _note(outcome, f"{cve_id}: unlisted, and its document could not be checked: {exc}")
+        return
+    with store.transaction():
+        store.set_meta(checked_key(feed, cve_id), to_iso(ctx.now()))
+    counts["unlisted_unconfirmed"] += 1
+    _note(outcome, f"{cve_id}: not in changes.csv but its document is still served; kept")
 
 
 def _is_cve(value: str) -> bool:
