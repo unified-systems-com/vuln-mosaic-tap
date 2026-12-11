@@ -171,9 +171,12 @@ def _add_rating(rating: rating_nodes.Rating, out: EnrichResult) -> None:
 
 def _cna_ratings(cve_id: str, found: Facts, out: EnrichResult, emitted: set[str]) -> None:
     for cna in found.ratings or ():
-        rating = rating_nodes.Rating(rating_nodes.cna_key(cna.org_id, cve_id), cve_id, cna.issuer, cna.rating, cna.scale)
+        rating = rating_nodes.Rating(rating_nodes.cna_key(cna.org_id, cve_id, cna.scale), cve_id, cna.issuer, cna.rating, cna.scale)
         if rating.source_key in emitted:
-            continue  # one node per key: a CNA publishing two words for one CVE keeps its first
+            # Two different words on one scale for one CVE: one node per key, so the first is kept, and said.
+            if len(out.problems) < 20:
+                out.problems.append(f"ratings: {cve_id}: the CNA gives more than one rating on scale {cna.scale!r}; the first is kept, {cna.rating!r} is not")
+            continue
         emitted.add(rating.source_key)
         _add_rating(rating, out)
 
@@ -181,7 +184,7 @@ def _cna_ratings(cve_id: str, found: Facts, out: EnrichResult, emitted: set[str]
 def _withdraw(held: dict[str, dict[str, Any]], read: set[str], emitted: set[str], out: EnrichResult) -> None:
     """Re-send, withdrawn, each held CNA rating whose CVE record was read this run and no longer carries it."""
     for key, row in sorted(held.items()):
-        cve_id = key.rsplit(":", 1)[-1]
+        cve_id = rating_nodes.cve_of(key)
         if key in emitted or cve_id not in read:
             continue
         score = row.get("cvss_score")
