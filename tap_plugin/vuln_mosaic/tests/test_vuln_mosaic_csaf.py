@@ -144,6 +144,23 @@ class TestFeedFiles:
         with pytest.raises(IntegrityError):
             csaf.check_provider_metadata(json.dumps(data).encode(), _settings().sources["csaf_vex"].feeds[0])
 
+    def test_the_amazon_mapper_reads_only_amazons_own_host(self) -> None:
+        """A feed elsewhere that names Amazon's namespace would own the alas claims at the cut-over (review round 1)."""
+        url = "https://mirror.example.invalid/.well-known/csaf/provider-metadata.json"
+        directory = "https://mirror.example.invalid/vex/"
+        data = json.loads((CORPUS / "provider-metadata.json").read_bytes())
+        data.update(canonical_url=url, distributions=[{"directory_url": directory}])
+        elsewhere = {**FEED, "provider_metadata_url": url, "vex_directory_url": directory}
+        feed = parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [elsewhere]}}}).sources["csaf_vex"]
+        with pytest.raises(IntegrityError, match="Amazon Linux's own feed"):
+            csaf.check_provider_metadata(json.dumps(data).encode(), feed.feeds[0])
+
+    def test_metadata_of_an_unexpected_shape_is_refused_not_raised(self) -> None:
+        data = json.loads((CORPUS / "provider-metadata.json").read_bytes())
+        data["distributions"] = [{"directory_url": {"not": "a string"}}]
+        with pytest.raises(IntegrityError):
+            csaf.check_provider_metadata(json.dumps(data).encode(), _settings().sources["csaf_vex"].feeds[0])
+
     def test_paths_come_from_the_list_never_from_the_id(self) -> None:
         got = csaf.parse_changes(
             b'"2010/cve-2009-3743.json","2026-01-02T03:04:05Z"\n"2026/cve-2026-124333.json","2026-12-11T10:00:00Z"\n'
@@ -303,6 +320,57 @@ class TestParse:
         with pytest.raises(IntegrityError, match="no fixed source package"):
             parse(_mutate_doc("CVE-2024-6387", drop_src), "CVE-2024-6387")
 
+    def test_a_fixed_binary_is_covered_only_by_a_source_its_own_advisory_fixes(self) -> None:
+        """Another source fixed on the same platform and repository does not cover it (review round 1)."""
+        cve_id = "CVE-2026-89550"
+
+        def drop_one_advisorys_source(d):  # type: ignore[no-untyped-def]
+            vuln = d["vulnerabilities"][0]
+            group = next(
+                r
+                for r in vuln["remediations"]
+                if any("kernel6.12-" in p and p.endswith(".src") for p in r["product_ids"])
+            )
+            src = {p for p in group["product_ids"] if p.endswith(".src")}
+            group["product_ids"] = [p for p in group["product_ids"] if p not in src]
+            vuln["product_status"]["fixed"] = [p for p in vuln["product_status"]["fixed"] if p not in src]
+
+        assert any(s.platform == "amzn2023" for s in parse(doc(cve_id), cve_id).statements if s.status == "fixed")
+        with pytest.raises(IntegrityError, match="no fixed source package in their advisory"):
+            parse(_mutate_doc(cve_id, drop_one_advisorys_source), cve_id)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda d: d["product_tree"].update(relationships=[None]),
+            lambda d: d["vulnerabilities"][0].update(flags=[{"label": "x", "product_ids": [["unhashable"]]}]),
+            lambda d: d["vulnerabilities"][0].update(remediations=["not an object"]),
+            lambda d: d["vulnerabilities"][0]["product_status"].update(known_affected=[{"pid": 1}]),
+        ],
+    )
+    def test_an_unexpected_shape_is_refused_never_raised_otherwise(self, change) -> None:  # type: ignore[no-untyped-def]
+        with pytest.raises(IntegrityError):
+            parse(mutate(change))
+
+    def test_nesting_too_deep_to_read_is_refused(self) -> None:
+        def deep(d):  # type: ignore[no-untyped-def]
+            node: dict = {"category": "vendor", "name": "x"}
+            top = node
+            for _ in range(5000):
+                child: dict = {"category": "vendor", "name": "x"}
+                node["branches"] = [child]
+                node = child
+            d["product_tree"]["branches"] = [top]
+
+        data = json.loads(doc())
+        deep(data)
+        try:
+            body = json.dumps(data).encode()
+        except RecursionError:
+            pytest.skip("this interpreter cannot even serialise the nesting")
+        with pytest.raises(IntegrityError):
+            parse(body)
+
 
 def _mutate_doc(cve_id: str, change) -> bytes:  # type: ignore[no-untyped-def]
     data = json.loads(doc(cve_id))
@@ -404,6 +472,14 @@ class TestSourceIntegrity:
         with _store(home) as store:
             out = source.refresh(_ctx(home, clock, FakeOpener(_routes(body=bad))), store)
             assert out.counts["quarantined"] == 1 and store.get(f"amazon/{CVE}") is None
+
+    def test_a_document_of_an_unexpected_shape_is_quarantined_and_the_run_goes_on(self, home, clock) -> None:
+        """A non-object relationship quarantines the one document; the source still reaches its other CVEs."""
+        bad = mutate(lambda d: d["product_tree"].update(relationships=[None]))
+        with _store(home) as store:
+            out = source.refresh(_ctx(home, clock, FakeOpener(_routes(body=bad)), ids=(CVE, "CVE-2099-0001")), store)
+            assert (out.counts["quarantined"], out.counts["absent"]) == (1, 1)
+            assert store.get(f"amazon/{CVE}") is None and store.get("amazon/CVE-2099-0001").state == source.ABSENT
 
 
 # -- the plan and the cut-over --------------------------------------------------------------------------------

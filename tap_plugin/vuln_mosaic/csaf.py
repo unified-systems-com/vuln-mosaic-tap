@@ -29,6 +29,7 @@ import hashlib
 import io
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -85,6 +86,10 @@ def _text(value: Any) -> str | None:
 
 def check_provider_metadata(raw: bytes, feed: CsafFeed) -> Publisher:
     """The publisher, from metadata that names this feed's URL as canonical and lists its VEX directory."""
+    return _closed(_check_provider_metadata, raw, feed)
+
+
+def _check_provider_metadata(raw: bytes, feed: CsafFeed) -> Publisher:
     data = _json_object(raw, "provider metadata")
     if data.get("canonical_url") != feed.provider_metadata_url:
         raise IntegrityError(f"provider metadata names {data.get('canonical_url')!r} as canonical, not the feed's URL")
@@ -95,12 +100,20 @@ def check_provider_metadata(raw: bytes, feed: CsafFeed) -> Publisher:
         raise IntegrityError("provider metadata has no publisher namespace and name")
     distributions = data.get("distributions")
     listed = (
-        {d.get("directory_url") for d in distributions if isinstance(d, dict)}
+        [d.get("directory_url") for d in distributions if isinstance(d, dict)]
         if isinstance(distributions, list)
-        else set()
+        else []
     )
     if feed.vex_directory_url not in listed:
         raise IntegrityError("provider metadata does not list the feed's VEX directory")
+    if feed.product_mapper == "amazon_linux" and (
+        namespace != AMAZON_LINUX_NAMESPACE
+        or {urlsplit(feed.provider_metadata_url).hostname, urlsplit(feed.vex_directory_url).hostname}
+        != {urlsplit(AMAZON_LINUX_NAMESPACE).hostname}
+    ):
+        # The Amazon Linux mapper also owns the per-CVE source's claims for the cut-over, so it reads only Amazon's
+        # own feed, on Amazon's own host, never a feed that merely names Amazon's namespace (review round 1).
+        raise IntegrityError("the amazon_linux mapper reads only Amazon Linux's own feed on its own host")
     return Publisher(namespace, name)
 
 
@@ -111,6 +124,11 @@ class Change:
 
 
 def parse_changes(raw: bytes) -> dict[str, Change]:
+    """See ``_parse_changes``; any unexpected shape is an IntegrityError."""
+    return _closed(_parse_changes, raw)
+
+
+def _parse_changes(raw: bytes) -> dict[str, Change]:
     """Every listed CVE document: CVE id -> (path, last change). The path comes from here, never from the id:
     Amazon files 6,746 of 39,070 documents under a year that is not the CVE's (#74). One bad row refuses the
     whole file, since a row skipped would read as the publisher having no document for that CVE."""
@@ -288,6 +306,21 @@ def parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) -
     """Statements and rating from one VEX document. Any part the mapper cannot place refuses the whole document:
     a claim skipped while the document is stored would read as the publisher withdrawing it."""
     validate_cve_id(cve_id)
+    return _closed(_parse_document, raw, cve_id, publisher, mapper)
+
+
+def _closed[T](read: Callable[..., T], *args: Any) -> T:
+    """Fail closed: a document or list of an unexpected shape is an IntegrityError, which quarantines it, never
+    another exception that would stop the source and skip the rest of the run (review round 1)."""
+    try:
+        return read(*args)
+    except IntegrityError:
+        raise
+    except (TypeError, AttributeError, KeyError, IndexError, ValueError, RecursionError, csv.Error) as exc:
+        raise IntegrityError(f"unexpected shape: {type(exc).__name__}: {str(exc)[:120]}") from None
+
+
+def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) -> CsafRecord:
     if mapper != "amazon_linux":
         raise IntegrityError(f"no product mapper {mapper!r}")
     doc = _json_object(raw, "document")
@@ -331,8 +364,8 @@ def parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) -
     remediations = _by_product(vuln.get("remediations"))
     first, revised = _instant(tracking.get("initial_release_date")), _instant(tracking.get("current_release_date"))
     statements: dict[str, Statement] = {}
-    fixed_binaries: set[tuple[str, str]] = set()
-    fixed_sources: set[tuple[str, str]] = set()
+    fixed_binaries: list[tuple[str, str, str]] = []  # (product id, platform, repository)
+    fixed_sources: dict[str, tuple[str, str]] = {}  # source product id -> (platform, repository)
     for csaf_status in sorted(status):
         pids = status[csaf_status]
         if not isinstance(pids, list):
@@ -346,12 +379,12 @@ def parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) -
                 raise IntegrityError(f"product {pid!r} has no Amazon Linux package URL")
             repository = purl.repository or CORE_REPOSITORY
             if csaf_status == "fixed" and purl.version is not None and purl.arch != "src":
-                fixed_binaries.add((platform, repository))  # a binary is covered by its source package's stream
+                fixed_binaries.append((pid, platform, repository))  # covered by the source fixed beside it
                 continue
             if csaf_status != "fixed" and purl.version is not None:
                 raise IntegrityError(f"{csaf_status} product {pid!r} is a versioned package, not a stream")
             if csaf_status == "fixed":
-                fixed_sources.add((platform, repository))
+                fixed_sources[pid] = (platform, repository)
             fixes = [r for r in remediations.get(pid, []) if r.get("category") == "vendor_fix"]
             others = [r for r in remediations.get(pid, []) if r.get("category") != "vendor_fix"]
             claim = csaf_status
@@ -410,8 +443,20 @@ def parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) -
                     ),
                 )
             statements[statement.source_key] = statement
-    if fixed_binaries - fixed_sources:
-        raise IntegrityError(f"fixed packages with no fixed source package: {sorted(fixed_binaries - fixed_sources)}")
+    # A fixed binary is covered only by a source package fixed by the same advisory, on its platform and repository:
+    # the stream written is that source's, so a binary its advisory does not tie to one is refused (review round 1).
+    uncovered = [
+        pid
+        for pid, platform, repository in fixed_binaries
+        if not any(
+            fixed_sources.get(other) == (platform, repository)
+            for r in remediations.get(pid, [])
+            if r.get("category") == "vendor_fix"
+            for other in r.get("product_ids") or []
+        )
+    ]
+    if uncovered:
+        raise IntegrityError(f"fixed packages with no fixed source package in their advisory: {uncovered[:5]}")
     return CsafRecord(
         cve_id=cve_id,
         namespace=publisher.namespace,
