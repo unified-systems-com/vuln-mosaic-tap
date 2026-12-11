@@ -10,10 +10,9 @@ a 404 answered as an S3 ``NoSuchKey`` XML body.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
-
 from tap_plugin.vuln_mosaic import alas as alas_mod
 from tap_plugin.vuln_mosaic import vex
 from tap_plugin.vuln_mosaic.alas import parse_record
@@ -341,7 +340,7 @@ class TestPlan:
         assert after.withdrawn == 0 and after.envelopes == []
 
     def test_other_producers_and_other_keys_are_never_withdrawn(self) -> None:
-        foreign = {name: None for name in vex.STATEMENT_FIELDS} | {
+        foreign = dict.fromkeys(vex.STATEMENT_FIELDS) | {
             "source": "vuln_mosaic",
             "source_key": "cna:x:CVE-2099-0006",
             "state": "current",
@@ -368,7 +367,7 @@ class TestReadCurrent:
 
         def execute(query, params):
             calls.append(params["after"])
-            rows = sorted((k for k in keys if k > params["after"]))[:2]
+            rows = sorted(k for k in keys if k > params["after"])[:2]
             return {"rows": [{"source_key": k} for k in rows]}
 
         got = vex.read_current(execute, page=2)
