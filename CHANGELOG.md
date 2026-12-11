@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.12.0...v0.12.1) (2026-12-11)
+
+
+### Features
+
+* Amazon Linux Security Center source; its statuses as VEX statements and its rating ([fb826cb](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/fb826cb8b74a05a0d8a56210b39f29d59adeb38d))
+
 ## [0.12.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.11.2...v0.12.0) (2026-12-11)
 
 
