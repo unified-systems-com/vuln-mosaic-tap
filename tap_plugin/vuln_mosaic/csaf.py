@@ -368,6 +368,10 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
     unknown = set(status) - set(STATUS_MAP)
     if unknown:
         raise IntegrityError(f"a status this reader does not map: {sorted(unknown)}")
+    if not any(isinstance(ids, list) and ids for ids in status.values()):
+        # A document that states nothing about any product is not the publisher withdrawing every claim: refused,
+        # so the held copy stands (review round 3). An unlisted CVE is how a publisher says it has no document.
+        raise IntegrityError("the document states no product status")
     flags = _by_product(vuln.get("flags"))
     threats = _by_product(vuln.get("threats"))
     remediations = _by_product(vuln.get("remediations"))

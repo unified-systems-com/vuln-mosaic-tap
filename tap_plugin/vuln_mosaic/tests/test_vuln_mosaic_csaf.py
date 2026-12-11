@@ -305,6 +305,8 @@ class TestParse:
             lambda d: d["vulnerabilities"][0]["product_status"]["known_affected"].append("amzn9:curl"),
             lambda d: d["product_tree"]["relationships"][0].update(category="optional_component_of"),
             lambda d: d["product_tree"]["relationships"][0].update(relates_to_product_reference="not-amazon-linux"),
+            lambda d: d["vulnerabilities"][0].update(product_status={}),
+            lambda d: d["vulnerabilities"][0].update(product_status={"fixed": [], "known_affected": []}),
             lambda d: d["product_tree"]["branches"][0]["branches"][-1]["product"].update(
                 product_identification_helper={"purl": "pkg:rpm/redhat/curl"}
             ),
