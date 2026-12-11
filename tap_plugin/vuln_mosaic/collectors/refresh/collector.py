@@ -306,16 +306,21 @@ def _submit_statements(ctx: CollectionContext, report: RunReport) -> None:
     if enrich is None or enrich.raised:
         ctx.report.scope_done(_STATEMENTS_SCOPE, "not_attempted", reason="grid_write_failed")
         return
+    # A source whose statements could not be planned leaves the scope partial, whatever else lands.
+    landed = "partial" if enrich.alas_not_planned else "complete"
+    reason = {"reason": "alas_not_planned"} if enrich.alas_not_planned else {}
     if not enrich.grift_nodes:
-        ctx.report.scope_done(_STATEMENTS_SCOPE, "complete")
+        ctx.report.scope_done(_STATEMENTS_SCOPE, landed, **reason)
         return
     result = ctx.submit_grift(statements_document(enrich.grift_nodes, enrich.grift_edges), on_rejection="return")
     if result.errors:
         text = "; ".join(str(getattr(e, "message", e)) for e in list(result.errors)[:5])[:400]
-        ctx.report.error(_SITE_STATEMENTS_REJECTED, "STATEMENTS_BATCH_REJECTED", f"The issuer ratings were not written: {text}")
+        ctx.report.error(
+            _SITE_STATEMENTS_REJECTED, "STATEMENTS_BATCH_REJECTED", f"The issuer ratings and VEX statements were not written: {text}"
+        )
         ctx.report.scope_done(_STATEMENTS_SCOPE, "failed", reason="statements_rejected", message=text)
     else:
-        ctx.report.scope_done(_STATEMENTS_SCOPE, "complete")
+        ctx.report.scope_done(_STATEMENTS_SCOPE, landed, **reason)
 
 
 def _scope_outcome(ctx: CollectionContext, scope: Scope, outcome: SourceOutcome) -> None:
@@ -357,6 +362,8 @@ def _record_counts(ctx: CollectionContext, report: RunReport) -> None:
         ctx.report.count("fields_written", report.enrich.fields)
         ctx.report.count("ratings_current", report.enrich.ratings_current)
         ctx.report.count("ratings_withdrawn", report.enrich.ratings_withdrawn)
+        ctx.report.count("vex_current", report.enrich.vex_current)
+        ctx.report.count("vex_withdrawn", report.enrich.vex_withdrawn)
 
 
 def _report_data(report: RunReport) -> dict[str, Any]:
@@ -377,6 +384,8 @@ def _report_data(report: RunReport) -> dict[str, Any]:
                 "fields": report.enrich.fields,
                 "ratings_current": report.enrich.ratings_current,
                 "ratings_withdrawn": report.enrich.ratings_withdrawn,
+                "vex_current": report.enrich.vex_current,
+                "vex_withdrawn": report.enrich.vex_withdrawn,
             }
         ),
         "sources": [o.line() for o in report.outcomes],

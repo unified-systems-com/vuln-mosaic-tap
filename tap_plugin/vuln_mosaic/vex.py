@@ -24,11 +24,13 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from tap_plugin.vuln_mosaic import ratings as rating_nodes
 from tap_plugin.vuln_mosaic.alas import (
     ECOSYSTEM,
     ISSUER,
     NOT_AFFECTED_MEANING,
     PENDING_FIX_ACTION,
+    SCALE,
     AlasRecord,
     Statement,
 )
@@ -70,6 +72,8 @@ class Plan:
     written: int = 0
     withdrawn: int = 0
     skipped_no_vulnerability: int = 0
+    ratings_current: int = 0
+    ratings_withdrawn: int = 0
 
 
 def _name(st: Statement) -> str:
@@ -88,6 +92,15 @@ def _action(st: Statement, record: AlasRecord) -> str | None:
     return None
 
 
+def _notes(st: Statement, record: AlasRecord) -> str:
+    parts = [f"Amazon Linux status: {st.vendor_status}"]
+    if st.stated_at:
+        parts.append(f"first advisory released {st.stated_at}")
+    if record.modified:
+        parts.append(f"record modified {record.modified}")
+    return "; ".join(parts)
+
+
 def statement_fields(st: Statement, record: AlasRecord) -> dict[str, Any]:
     return {
         "source": PRODUCER,
@@ -96,12 +109,15 @@ def statement_fields(st: Statement, record: AlasRecord) -> dict[str, Any]:
         "state": CURRENT,
         "status": st.status,
         "justification": None,
-        "status_notes": f"Amazon Linux status: {st.vendor_status}",
+        "status_notes": _notes(st, record),
         "impact_statement": NOT_AFFECTED_MEANING if st.vendor_status == "NotAffected" else None,
         "action_statement": _action(st, record),
         "author": ISSUER,
-        "stated_at": st.stated_at,
-        "revised_at": record.modified,
+        # Amazon gives dates, not instants, and the statement's time fields hold instants only: writing midnight
+        # would invent a time of day. The dates are kept in status_notes and these stay unobserved
+        # (req-vuln-mosaic-alas-vex-3).
+        "stated_at": None,
+        "revised_at": None,
     }
 
 
@@ -157,7 +173,7 @@ def plan(
                     _node(
                         streams[stream_id],
                         STREAM_TYPE,
-                        f"{st.package} ({st.platform}, {st.repository})",
+                        st.package,
                         key,
                         STREAM_DIMENSIONS,
                     )
@@ -275,7 +291,105 @@ def plan_from_store(
     )
     if held.problems and not held.ids:
         raise RuntimeError("could not read the held vulnerabilities: " + "; ".join(held.problems)[:300])
-    return plan(records, observed, read_current(execute), held.ids)
+    out = plan(records, observed, read_current(execute), held.ids)
+    add_ratings(out, records, observed, read_current_ratings(execute), held.ids)
+    return out
 
 
-__all__ = ["Plan", "plan", "plan_from_store", "read_current", "statement_fields"]
+__all__ = ["Plan", "add_ratings", "plan", "plan_from_store", "read_current", "read_current_ratings", "statement_fields"]
+
+
+# -- Amazon's own rating, through the shared rating builder (req-vuln-mosaic-alas-4) ----------------------------
+
+RATING_PREFIX = "alas:"
+
+
+def rating_key(cve_id: str) -> str:
+    return f"{RATING_PREFIX}{cve_id}"
+
+
+def _rating_query(limit: int) -> str:
+    columns = ", ".join(
+        f"r.data.{name} AS {name}"
+        for name in ("source_key", "issuer", "rating", "scale", "cvss_score", "cvss_vector", "cvss_version")
+    )
+    return (
+        f"MATCH (r:{rating_nodes.RATING_TYPE}) WHERE r.data.source = $source AND r.data.state = $state "
+        f"AND r.data.source_key > $after RETURN {columns} ORDER BY source_key ASC LIMIT {limit}"
+    )
+
+
+def read_current_ratings(execute: Execute | None = None, page: int = 500) -> dict[str, dict[str, Any]]:
+    """vuln_mosaic's current Amazon Linux ratings, by source_key. Raises when the grid cannot be read."""
+    if execute is None:
+        from tap_grid.gryphon import execute_gryphon_raw as execute
+    held: dict[str, dict[str, Any]] = {}
+    after = ""
+    while True:
+        got = (
+            execute(
+                _rating_query(page), {"source": rating_nodes.SOURCE, "state": rating_nodes.CURRENT, "after": after}
+            ).get("rows")
+            or []
+        )
+        batch = [r for r in got if isinstance(r, dict) and isinstance(r.get("source_key"), str)]
+        held.update((r["source_key"], r) for r in batch if r["source_key"].startswith(RATING_PREFIX))
+        if len(got) < page or not batch or batch[-1]["source_key"] <= after:
+            return held
+        after = batch[-1]["source_key"]
+
+
+def add_ratings(
+    out: Plan,
+    records: Iterable[AlasRecord],
+    observed: Iterable[str],
+    current: Mapping[str, Mapping[str, Any]],
+    held_vulnerabilities: Iterable[str],
+) -> None:
+    """Amazon's rating of each held CVE read, current; and, for a CVE read whole that no longer carries one, the
+    held rating re-sent withdrawn with every field as stored. A CVE not read keeps its rating."""
+    held = set(held_vulnerabilities)
+    emitted: set[str] = set()
+
+    def add(rating: rating_nodes.Rating) -> None:
+        node, edge = rating_nodes.envelopes(rating, f"alas-rating-{len(emitted)}")
+        emitted.add(rating.source_key)
+        out.envelopes.extend((node, edge))
+
+    for record in records:
+        if record.cve_id not in held or record.rating is None:
+            continue
+        r = record.rating
+        add(
+            rating_nodes.Rating(
+                rating_key(r.cve_id),
+                r.cve_id,
+                ISSUER,
+                r.severity,
+                SCALE,
+                cvss_score=r.cvss_score,
+                cvss_vector=r.cvss_vector,
+                cvss_version=r.cvss_version,
+            )
+        )
+        out.ratings_current += 1
+    seen = set(observed)
+    for key, row in sorted(current.items()):
+        cve_id = key[len(RATING_PREFIX) :]
+        if key in emitted or cve_id not in seen:
+            continue
+        score = row.get("cvss_score")
+        add(
+            rating_nodes.Rating(
+                key,
+                cve_id,
+                str(row.get("issuer") or ISSUER),
+                str(row.get("rating") or ""),
+                row.get("scale"),
+                state=rating_nodes.WITHDRAWN,
+                cvss_score=float(score) if isinstance(score, int | float | str) and str(score).strip() else None,
+                cvss_vector=row.get("cvss_vector"),
+                cvss_version=row.get("cvss_version"),
+            )
+        )
+        out.ratings_withdrawn += 1

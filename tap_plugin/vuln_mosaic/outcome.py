@@ -40,6 +40,9 @@ class EnrichResult:
     grift_edges: list[dict[str, Any]] = field(default_factory=list)
     ratings_current: int = 0
     ratings_withdrawn: int = 0
+    vex_current: int = 0  # Amazon Linux statements written current this run (req-vuln-mosaic-alas-vex)
+    vex_withdrawn: int = 0
+    alas_not_planned: bool = False  # the Amazon Linux plan could not be made: the statements scope is partial
 
 
     @property
