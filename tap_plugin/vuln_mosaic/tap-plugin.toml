@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.11.2" # x-release-please-version
+plugin_version = "0.12.0" # x-release-please-version
 requires_tap = ">=0.7.1"  # the fleet floor (tap#1760): the whole-file sources stage through core's data_dir_stage (req-tap-plugin-datadir-staging, tap#1857/#1861), and boot records carry the identity block (tap#1759); 0.6.4 brought run(self, ctx) and the run report (tap#1459), and 0.6.0 reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
