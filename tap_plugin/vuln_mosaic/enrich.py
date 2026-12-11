@@ -241,7 +241,19 @@ def _cvss_overwrite(current: Mapping[str, Any], facts: Mapping[str, Any], overwr
     if any(facts.get(name) is None for name in CVSS_GROUP):
         return {}  # no whole metric of ours: the held one stays (`-9`)
     ours = {name: facts[name] for name in CVSS_GROUP}
-    return ours if any(current.get(name) != value for name, value in ours.items()) else {}
+    return ours if any(not _same(current.get(name), value) for name, value in ours.items()) else {}
+
+
+def _same(held: object, ours: object) -> bool:
+    """Equal as the grid holds it: a number read back through Gryphon is text (``"8.1"``), ours is a float.
+
+    ``req-vuln-mosaic-enrich-11``: without this, every listed node with an identical score was planned as a patch."""
+    if isinstance(ours, float) and isinstance(held, str):
+        try:
+            return float(held) == ours
+        except ValueError:
+            return False
+    return held == ours
 
 
 def plan_patch(
