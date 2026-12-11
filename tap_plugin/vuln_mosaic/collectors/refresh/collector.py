@@ -23,7 +23,7 @@ from tap_plugin.vuln_mosaic.locking import LockBusy
 from tap_plugin.vuln_mosaic.outcome import RunReport, SourceOutcome
 from tap_plugin.vuln_mosaic.refresh import ORDER, run_refresh
 from tap_plugin.vuln_mosaic.settings import Settings, SettingsError, load_settings
-from tap_plugin.vuln_mosaic.sources import alas, cvelist, epss, ghsa, kev, nvd, osv
+from tap_plugin.vuln_mosaic.sources import alas, csaf_vex, cvelist, epss, ghsa, kev, nvd, osv
 
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.collectors.config import CollectorConfig
@@ -65,6 +65,13 @@ _HOSTS = {
     "ghsa": ghsa.HOSTS,
     "alas": alas.HOSTS,
 }
+
+
+
+def _hosts(name: str, settings: Settings) -> frozenset[str]:
+    """A source's egress: fixed per source, except the CSAF feeds, whose hosts the operator names."""
+    return csaf_vex.hosts(settings) if name == csaf_vex.SOURCE else _HOSTS[name]
+
 
 # The run's scopes (req-tap-cares-run-conclusion). Plain names only: the report's sanitizer masks any envelope value
 # inside a scope key, and these are fixed words, never a host or a URL.
@@ -265,7 +272,7 @@ class VulnMosaicRefreshCollector(CollectorBase):
                     checks.append(check_pass(f"SOURCE_{name.upper()}_MIRROR", f"{name} imports from {settings.mirror[name]}; no egress."))
                 else:
                     checks.append(
-                        check_pass(f"SOURCE_{name.upper()}_HOST", f"{name} egress host: {', '.join(sorted(_HOSTS[name]))}.")
+                        check_pass(f"SOURCE_{name.upper()}_HOST", f"{name} egress host: {', '.join(sorted(_hosts(name, settings)))}.")
                     )
         return CollectorSelfTestResult.from_checks(checks, summary="vuln_mosaic self-test")
 
@@ -307,8 +314,10 @@ def _submit_statements(ctx: CollectionContext, report: RunReport) -> None:
         ctx.report.scope_done(_STATEMENTS_SCOPE, "not_attempted", reason="grid_write_failed")
         return
     # A source whose statements could not be planned leaves the scope partial, whatever else lands.
-    landed = "partial" if enrich.alas_not_planned else "complete"
-    reason = {"reason": "alas_not_planned"} if enrich.alas_not_planned else {}
+    not_planned = "alas_not_planned" if enrich.alas_not_planned else None
+    not_planned = "csaf_vex_not_planned" if enrich.csaf_vex_not_planned else not_planned
+    landed = "partial" if not_planned else "complete"
+    reason = {"reason": not_planned} if not_planned else {}
     if not enrich.grift_nodes:
         ctx.report.scope_done(_STATEMENTS_SCOPE, landed, **reason)
         return

@@ -251,9 +251,13 @@ def _statements_query(limit: int) -> str:
     )
 
 
-def read_current(execute: Execute | None = None, page: int = 500) -> list[dict[str, Any]]:
-    """vuln_mosaic's current Amazon Linux statements, every owned field, paged by key. A read failure raises:
-    with no read there is nothing to withdraw against, and the caller must not write as if there were."""
+def read_current(
+    execute: Execute | None = None, page: int = 500, keep: Callable[[str], bool] | None = None
+) -> list[dict[str, Any]]:
+    """vuln_mosaic's current statements whose key ``keep`` accepts (Amazon Linux's ``alas`` keys by default), every
+    owned field, paged by key. A read failure raises: with no read there is nothing to withdraw against, and the
+    caller must not write as if there were."""
+    keep = keep or (lambda key: _cve_of(key) is not None)
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute  # late: the refresh core stays Django-free
     rows: list[dict[str, Any]] = []
@@ -261,7 +265,7 @@ def read_current(execute: Execute | None = None, page: int = 500) -> list[dict[s
     while True:
         got = execute(_statements_query(page), {"source": PRODUCER, "state": CURRENT, "after": after}).get("rows") or []
         batch = [r for r in got if isinstance(r, dict) and isinstance(r.get("source_key"), str)]
-        rows.extend(r for r in batch if _cve_of(r["source_key"]) is not None)
+        rows.extend(r for r in batch if keep(r["source_key"]))
         if len(got) < page or not batch or batch[-1]["source_key"] <= after:
             return rows
         after = batch[-1]["source_key"]
@@ -332,8 +336,11 @@ def _rating_query(limit: int) -> str:
     )
 
 
-def read_current_ratings(execute: Execute | None = None, page: int = 500) -> dict[str, dict[str, Any]]:
-    """vuln_mosaic's current Amazon Linux ratings, by source_key. Raises when the grid cannot be read."""
+def read_current_ratings(
+    execute: Execute | None = None, page: int = 500, prefixes: tuple[str, ...] = (RATING_PREFIX,)
+) -> dict[str, dict[str, Any]]:
+    """vuln_mosaic's current ratings whose key starts with one of ``prefixes`` (Amazon Linux's ``alas:`` by
+    default), by source_key. Raises when the grid cannot be read."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute
     held: dict[str, dict[str, Any]] = {}
@@ -346,7 +353,7 @@ def read_current_ratings(execute: Execute | None = None, page: int = 500) -> dic
             or []
         )
         batch = [r for r in got if isinstance(r, dict) and isinstance(r.get("source_key"), str)]
-        held.update((r["source_key"], r) for r in batch if r["source_key"].startswith(RATING_PREFIX))
+        held.update((r["source_key"], r) for r in batch if r["source_key"].startswith(prefixes))
         if len(got) < page or not batch or batch[-1]["source_key"] <= after:
             return held
         after = batch[-1]["source_key"]

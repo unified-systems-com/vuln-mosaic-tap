@@ -12,18 +12,42 @@ from importlib import resources
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import urlsplit
 
 import jsonschema
 
 from tap_plugin.vuln_mosaic.home import resolve_home
 
-SOURCES = ("cvelist", "kev", "epss", "nvd", "osv", "ghsa", "alas")
+SOURCES = ("cvelist", "kev", "epss", "nvd", "osv", "ghsa", "alas", "csaf_vex")
 DEFAULT_MAX_AGE_DAYS = 3
-_DEFAULT_ENABLED = {"cvelist": True, "kev": True, "epss": True, "nvd": False, "osv": False, "ghsa": False, "alas": False}
+_DEFAULT_ENABLED = {
+    "cvelist": True,
+    "kev": True,
+    "epss": True,
+    "nvd": False,
+    "osv": False,
+    "ghsa": False,
+    "alas": False,
+    "csaf_vex": False,
+}
 
 
 class SettingsError(ValueError):
     """The settings file is unreadable or violates its schema; the run must not start."""
+
+
+@dataclass(frozen=True)
+class CsafFeed:
+    """One CSAF publisher the ``csaf_vex`` source reads, every part named by the operator (req-vuln-mosaic-csaf-vex-1)."""
+
+    name: str
+    provider_metadata_url: str
+    vex_directory_url: str
+    product_mapper: str
+
+    @property
+    def hosts(self) -> frozenset[str]:
+        return frozenset(urlsplit(u).hostname or "" for u in (self.provider_metadata_url, self.vex_directory_url))
 
 
 @dataclass(frozen=True)
@@ -32,6 +56,7 @@ class SourceSettings:
     max_age_days: int = DEFAULT_MAX_AGE_DAYS
     mode: str = "wanted"
     ecosystems: tuple[str, ...] = ()
+    feeds: tuple[CsafFeed, ...] = ()
 
 
 DEFAULT_GRID_TYPES = ("compliance_core__compliance_vulnerability",)
@@ -79,7 +104,9 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
             max_age_days=given.get("max_age_days", base.max_age_days),
             mode=given.get("mode", base.mode),
             ecosystems=tuple(given.get("ecosystems", base.ecosystems)),
+            feeds=tuple(CsafFeed(**feed) for feed in given.get("feeds", ())),
         )
+    _check_csaf(sources)
     mirror = {name: Path(path) for name, path in (data.get("mirror") or {}).items()}
     given_grid = data.get("grid") or {}
     grid = GridSettings(
@@ -94,6 +121,21 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
         immediate_fetch=bool(data.get("immediate_fetch", False)),
         mirror=MappingProxyType(mirror),
     )
+
+
+def _check_csaf(sources: Mapping[str, SourceSettings]) -> None:
+    """Explicit over silent: an enabled CSAF source names its feeds, and it replaces ``alas`` rather than sitting
+    beside it, since two readers of one claim would write it twice (req-vuln-mosaic-csaf-vex-1)."""
+    csaf = sources["csaf_vex"]
+    if not csaf.enabled:
+        return
+    if not csaf.feeds:
+        raise SettingsError("settings invalid at sources.csaf_vex.feeds: an enabled csaf_vex source names its feeds")
+    names = [feed.name for feed in csaf.feeds]
+    if len(set(names)) != len(names):
+        raise SettingsError("settings invalid at sources.csaf_vex.feeds: two feeds share a name")
+    if sources["alas"].enabled:
+        raise SettingsError("settings invalid at sources: csaf_vex replaces alas; enable one of them, not both")
 
 
 def load_settings(home: str | Path | None = None) -> Settings:

@@ -1,0 +1,27 @@
+{
+  "canonical_url": "https://alas.aws.amazon.com/.well-known/csaf/provider-metadata.json",
+  "distributions": [
+    {
+      "directory_url": "https://alas.aws.amazon.com/data/csaf/v2/advisories/"
+    },
+    {
+      "directory_url": "https://alas.aws.amazon.com/data/csaf/v2/vex/"
+    }
+  ],
+  "last_updated": "2026-12-04T00:00:00Z",
+  "list_on_CSAF_aggregators": true,
+  "metadata_version": "2.0",
+  "mirror_on_CSAF_aggregators": true,
+  "public_openpgp_keys": [
+    {
+      "fingerprint": "2BE8D3A7658C0A2416B9F560FF68A3260A001547",
+      "url": "https://alas.aws.amazon.com/data/csaf/openpgp/2BE8D3A7658C0A2416B9F560FF68A3260A001547.asc"
+    }
+  ],
+  "publisher": {
+    "category": "vendor",
+    "name": "Amazon Linux",
+    "namespace": "https://alas.aws.amazon.com"
+  },
+  "role": "csaf_publisher"
+}
