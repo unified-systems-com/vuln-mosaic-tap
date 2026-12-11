@@ -281,7 +281,7 @@ class TestWithdrawal:
 
     def test_an_unread_cve_and_another_producers_key_are_left_alone(self) -> None:
         other = "CVE-2099-0005"
-        held = [_held(f"cna:{ORG}:{other}#{POLICY}"), _held(f"alas:{CVE}")]
+        held = [_held(f"cna:{ORG}:{other}#{POLICY}"), _held(f"csaf:https://alas.aws.amazon.com:{CVE}")]
         out = _write(Grid([_node(CVE), _node(other)], held=held), _facts_with({CVE: (FOUND, ())}))  # other: never read
         assert out.grift_nodes == []
 

@@ -1,4 +1,11 @@
-"""Read one Amazon Linux Security Center CVE record (req-vuln-mosaic-alas).
+"""TEST ORACLE: the removed ``alas`` source's parser, kept verbatim for the tests only.
+
+Two uses, both in ``test_vuln_mosaic_csaf.py``: the CSAF reader's claims are compared row by row with what this
+independent parser reads from Amazon's per-CVE JSON (req-vuln-mosaic-csaf-vex-3), and the claims the removed
+source left on a grid are rebuilt so their retirement can be tested (req-vuln-mosaic-csaf-vex-9). Nothing in
+the plugin imports it.
+
+Read one Amazon Linux Security Center CVE record (formerly req-vuln-mosaic-alas, now Retired).
 
 The record is the JSON Amazon serves per CVE at ``explore.alas.aws.amazon.com/<CVE>.json``. It carries
 Amazon's severity on its own scale, Amazon's CVSS group (``source: AMAZON_LINUX``, beside a copy of NVD's

@@ -1,11 +1,11 @@
 """An issuer's own rating of a CVE, as GRIFT for compliance_core's rating node (req-vuln-mosaic-ratings).
 
 Shared by every vuln_mosaic source that carries an issuer's rating: the CNA's own (this module's first
-producer) and Amazon Linux's. One builder, so both write the same shape. Pure: no grid read, no Django.
+producer) and a CSAF publisher's (req-vuln-mosaic-csaf-vex). One builder, so both write the same shape. Pure: no grid read, no Django.
 
 The node is ``compliance_core__compliance_vulnerability_rating`` keyed ``(source, source_key)``; ``source`` is
 always this plugin, and ``source_key`` names the issuer's container and the CVE (``cna:<orgId>:<CVE>``,
-``alas:<CVE>``), never the rating, which is what changes. The edge ``RATES_COMPLIANCE_VULNERABILITY`` names
+``csaf:<namespace>:<CVE>``; ``alas:<CVE>`` for the removed per-CVE source), never the rating, which is what changes. The edge ``RATES_COMPLIANCE_VULNERABILITY`` names
 the vulnerability by its natural key, so it lands only on a vulnerability the grid already holds.
 """
 

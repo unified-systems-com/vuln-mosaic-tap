@@ -1,17 +1,15 @@
 """CSAF VEX claims as compliance_core VEX statements and ratings (req-vuln-mosaic-csaf-vex).
 
-The same shapes the Amazon Linux per-CVE source writes (``vex.py``, req-vuln-mosaic-alas-vex): one
-``compliance_vex_statement`` per (CVE, platform, repository, package, claim), ASSESSING the CVE's
-``compliance_vulnerability`` and SCOPED_TO its ``computing_core__package_stream``; and the publisher's CVSS as one
-``compliance_vulnerability_rating``. Statement keys are ``["csaf", namespace, CVE, platform, repository,
-package, claim]`` and rating keys ``csaf:<namespace>:<CVE>``.
+The shapes in ``vex.py``: one ``compliance_vex_statement`` per (CVE, platform, repository, package, claim),
+ASSESSING the CVE's ``compliance_vulnerability`` and SCOPED_TO its ``computing_core__package_stream``; and the
+publisher's CVSS as one ``compliance_vulnerability_rating``. Statement keys are ``["csaf", namespace, CVE,
+platform, repository, package, claim]`` and rating keys ``csaf:<namespace>:<CVE>``.
 
 Withdrawal reads only what this run observed, per publisher: a current statement or rating is withdrawn only for
-a (publisher, CVE) whose document was read whole or is listed as absent, for a CVE this run's vulnerability read
-returned, and only when the claim is no longer made. The cut-over from the per-CVE JSON source (George via atc2,
-Q35f: withdraw and rewrite) is that rule applied to Amazon Linux: an ``alas`` statement or rating is Amazon
-Linux's claim, so once Amazon's CSAF document for its CVE is observed it is withdrawn, and the CSAF claims are
-written under their own keys. The package streams are the same nodes, keyed the same way.
+a (publisher, CVE) whose document was read whole or is shown absent, for a CVE this run's vulnerability read
+returned, and only when the claim is no longer made. The removed per-CVE ``alas`` source's claims are not this
+reader's: ``vex.retire_alas`` withdraws every one still current (Q51b, req-vuln-mosaic-csaf-vex-9), and the CSAF
+claims that replace them are written under their own keys on the same package streams.
 """
 
 from __future__ import annotations
@@ -22,7 +20,7 @@ from typing import Any
 
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
 from tap_plugin.vuln_mosaic import vex
-from tap_plugin.vuln_mosaic.csaf import AMAZON_LINUX_NAMESPACE, ECOSYSTEM, CsafRecord, Statement
+from tap_plugin.vuln_mosaic.csaf import ECOSYSTEM, CsafRecord, Statement
 
 STATEMENT_PREFIX = '["csaf",'
 RATING_PREFIX = "csaf:"
@@ -30,13 +28,8 @@ Owner = tuple[str, str]  # (publisher namespace, CVE id)
 
 
 def owner_of_statement(source_key: Any) -> Owner | None:
-    """Whose claim a vuln_mosaic statement key is: a CSAF one, or an ``alas`` one (Amazon Linux's)."""
-    if not isinstance(source_key, str):
-        return None
-    if source_key.startswith(vex._PREFIX):
-        cve = vex._cve_of(source_key)
-        return (AMAZON_LINUX_NAMESPACE, cve) if cve else None
-    if not source_key.startswith(STATEMENT_PREFIX):
+    """The (publisher, CVE) a CSAF statement key names, or None for any other key."""
+    if not isinstance(source_key, str) or not source_key.startswith(STATEMENT_PREFIX):
         return None
     try:
         parts = json.loads(source_key)
@@ -52,8 +45,7 @@ def rating_key(record: CsafRecord) -> str:
 
 
 def owner_of_rating(source_key: str) -> Owner | None:
-    if source_key.startswith(vex.RATING_PREFIX):
-        return AMAZON_LINUX_NAMESPACE, source_key[len(vex.RATING_PREFIX) :]
+    """The (publisher, CVE) a CSAF rating key names, or None for any other key."""
     if source_key.startswith(RATING_PREFIX):
         namespace, _, cve = source_key[len(RATING_PREFIX) :].rpartition(":")
         return (namespace, cve) if namespace and cve else None
@@ -97,7 +89,7 @@ def plan(
     held_vulnerabilities: Iterable[str],
 ) -> vex.Plan:
     """The statement envelopes. ``observed``: every (publisher, CVE) read whole this run or listed absent.
-    ``current``: vuln_mosaic's current CSAF and ``alas`` statements, every owned field."""
+    ``current``: vuln_mosaic's current CSAF statements, every owned field."""
     held = set(held_vulnerabilities)
     seen = set(observed)
     out = vex.Plan()
@@ -171,8 +163,8 @@ def add_ratings(
     current: Mapping[str, Mapping[str, Any]],
     held_vulnerabilities: Iterable[str],
 ) -> None:
-    """The publisher's CVSS of each held CVE read, current; and a held CSAF or ``alas`` rating of an observed
-    (publisher, CVE) that is not re-stated, re-sent withdrawn with every field as stored."""
+    """The publisher's CVSS of each held CVE read, current; and a held CSAF rating of an observed (publisher, CVE)
+    that is not re-stated, re-sent withdrawn with every field as stored."""
     held = set(held_vulnerabilities)
     emitted: set[str] = set()
 
@@ -260,7 +252,7 @@ def plan_from_store(home: Any, settings: Any, execute: vex.Execute | None = None
         raise RuntimeError("could not read the held vulnerabilities: " + "; ".join(held.problems)[:300])
     current = vex.read_current(execute, keep=lambda key: owner_of_statement(key) is not None)
     out = plan(records, observed, current, held.ids)
-    ratings = vex.read_current_ratings(execute, prefixes=(RATING_PREFIX, vex.RATING_PREFIX))
+    ratings = vex.read_current_ratings(execute, prefixes=(RATING_PREFIX,))
     add_ratings(out, records, observed, ratings, held.ids)
     return out
 

@@ -2,7 +2,8 @@
 
 The documents under ``corpus/csaf`` are Amazon Linux's own, read 2026-12-11 from
 ``alas.aws.amazon.com/data/csaf/v2/vex/``, beside Amazon's per-CVE JSON for the same CVEs
-(``alas-<CVE>.json``, from ``explore.alas.aws.amazon.com``) so the two can be compared row by row.
+(``alas-<CVE>.json``, from ``explore.alas.aws.amazon.com``) so the two can be compared row by row, through the
+removed ``alas`` source's parser kept as a test oracle (``alas_oracle.py``).
 """
 
 from __future__ import annotations
@@ -14,13 +15,13 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from tap_plugin.vuln_mosaic import alas as alas_mod
 from tap_plugin.vuln_mosaic import csaf, ratings, vex, vex_csaf
 from tap_plugin.vuln_mosaic.integrity import IntegrityError
 from tap_plugin.vuln_mosaic.settings import SettingsError, parse_settings
 from tap_plugin.vuln_mosaic.sources import csaf_vex as source
 from tap_plugin.vuln_mosaic.store import RecordStore
 
+from . import alas_oracle
 from .conftest import FakeOpener, fetcher_for, make_context
 
 CORPUS = Path(__file__).parent / "corpus" / "csaf"
@@ -84,9 +85,12 @@ class TestSettings:
         with pytest.raises(SettingsError, match="names its feeds"):
             parse_settings({"sources": {"csaf_vex": {"enabled": True}}})
 
-    def test_it_replaces_alas_and_never_runs_beside_it(self) -> None:
-        with pytest.raises(SettingsError, match="replaces alas"):
-            parse_settings({"sources": {"alas": {"enabled": True}, "csaf_vex": {"enabled": True, "feeds": [FEED]}}})
+    @pytest.mark.spec("req-vuln-mosaic-csaf-vex-9")
+    @pytest.mark.parametrize("given", [{"enabled": True}, {"enabled": False}, {}])
+    def test_the_removed_alas_key_is_refused_by_name(self, given: dict) -> None:
+        """Explicit over silent: a settings file that still names the removed source says where its claims went."""
+        with pytest.raises(SettingsError, match=r"sources\.alas: the alas source was removed.*csaf_vex"):
+            parse_settings({"sources": {"alas": given}})
 
     @pytest.mark.parametrize(
         "bad",
@@ -226,7 +230,7 @@ class TestParse:
         ours = {(s.platform, s.repository, s.package, s.status) for s in parse(doc(cve_id), cve_id).statements}
         theirs = {
             (s.platform, s.repository, s.package, s.status)
-            for s in alas_mod.parse_record(amazon_json(cve_id), cve_id).statements
+            for s in alas_oracle.parse_record(amazon_json(cve_id), cve_id).statements
         }
         assert ours == theirs and ours
 
@@ -502,10 +506,72 @@ def _current(p: vex.Plan) -> list[dict]:
     return [e["node"] for e in p.envelopes if e["entity"]["entity_type"] == vex.STATEMENT_TYPE]
 
 
-def _alas_plan(cve_id: str = CVE) -> vex.Plan:
-    record = alas_mod.parse_record(amazon_json(cve_id), cve_id)
-    out = vex.plan([record], [cve_id], [], [cve_id])
-    vex.add_ratings(out, [record], [cve_id], {}, [cve_id])
+def _legacy_alas(cve_id: str = CVE) -> vex.Plan:
+    """What the removed ``alas`` source wrote for a CVE, in its own shapes: one stream, statement and two edges per
+    row, keyed ``["alas", CVE, platform, repository, package, Amazon status]``, and Amazon's rating ``alas:<CVE>``
+    with its RATES edge. Rebuilt through the oracle so the retirement is tested on what was really on grids."""
+    record = alas_oracle.parse_record(amazon_json(cve_id), cve_id)
+    out = vex.Plan()
+    streams: dict[str, str] = {}
+    for n, st in enumerate(record.statements):
+        stream_id = json.dumps([st.platform, st.repository, st.package])
+        if stream_id not in streams:
+            streams[stream_id] = f"legacy-stream-{cve_id}-{len(streams)}"
+            out.envelopes.append(
+                vex._node(streams[stream_id], vex.STREAM_TYPE, st.package, st.stream_key, vex.STREAM_DIMENSIONS)
+            )
+        ref = f"legacy-statement-{cve_id}-{n}"
+        name = f"{st.cve_id} · {st.package} on {st.platform}/{st.repository}: {st.vendor_status}"
+        fields = {
+            "source": vex.PRODUCER,
+            "source_key": st.source_key,
+            "name": name,
+            "state": vex.CURRENT,
+            "status": st.status,
+            "justification": None,
+            "status_notes": f"Amazon Linux status: {st.vendor_status}",
+            "impact_statement": None,
+            "action_statement": None,
+            "author": alas_oracle.ISSUER,
+            "stated_at": None,
+            "revised_at": None,
+        }
+        out.envelopes.append(vex._node(ref, vex.STATEMENT_TYPE, name, fields, vex.STATEMENT_DIMENSIONS))
+        out.envelopes.append(
+            vex._edge(
+                f"{ref}-assesses",
+                vex.ASSESSES,
+                ref,
+                {"entity_type": vex.VULNERABILITY_TYPE, "key": {"vuln_id": cve_id}},
+            )
+        )
+        out.envelopes.append(
+            vex._edge(
+                f"{ref}-product",
+                vex.SCOPED_TO,
+                ref,
+                {"ref": streams[stream_id]},
+                {"role": "product", "locator": f"rpm:{st.locator}"},
+            )
+        )
+        out.written += 1
+    r = record.rating
+    assert r is not None
+    node, edge = ratings.envelopes(
+        ratings.Rating(
+            f"{vex.RATING_PREFIX}{cve_id}",
+            cve_id,
+            alas_oracle.ISSUER,
+            r.severity,
+            alas_oracle.SCALE,
+            cvss_score=r.cvss_score,
+            cvss_vector=r.cvss_vector,
+            cvss_version=r.cvss_version,
+        ),
+        f"legacy-rating-{cve_id}",
+    )
+    out.envelopes.extend((node, edge))
+    out.ratings_current += 1
     return out
 
 
@@ -529,19 +595,12 @@ class TestPlan:
         slugs = [e["edge"]["edge_type"] for e in p.envelopes if e["entity"]["entity_type"] == "edge"]
         assert slugs.count(vex.ASSESSES) == 3 and slugs.count(vex.SCOPED_TO) == 3
 
-    def test_the_cut_over_withdraws_every_alas_claim_and_writes_the_csaf_ones(self) -> None:
-        alas_plan = _alas_plan()
-        p = vex_csaf.plan([parse(doc())], OBSERVED, _current(alas_plan), [CVE])
-        withdrawn = [n for n in _current(p) if n["state"] == vex.WITHDRAWN]
-        assert p.withdrawn == 3 and all(json.loads(n["source_key"])[0] == "alas" for n in withdrawn)
-        assert {n["status"] for n in withdrawn} == {"not_affected", "affected"}  # every field re-sent as stored
-        vex_csaf.add_ratings(p, [parse(doc())], OBSERVED, _alas_ratings(alas_plan), [CVE])
-        rated = {
-            e["node"]["source_key"]: e["node"]["state"]
-            for e in p.envelopes
-            if e["entity"]["entity_type"] == ratings.RATING_TYPE
-        }
-        assert rated == {f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{CVE}": "current", f"alas:{CVE}": "withdrawn"}
+    def test_the_csaf_plan_never_touches_an_alas_claim(self) -> None:
+        """The removed source's claims are the retirement's (req-vuln-mosaic-csaf-vex-9), never withdrawn twice."""
+        legacy = _legacy_alas()
+        p = vex_csaf.plan([parse(doc())], OBSERVED, _current(legacy), [CVE])
+        vex_csaf.add_ratings(p, [parse(doc())], OBSERVED, _alas_ratings(legacy), [CVE])
+        assert (p.written, p.withdrawn, p.ratings_current, p.ratings_withdrawn) == (3, 0, 1, 0)
 
     def test_a_changed_claim_withdraws_the_old_and_writes_the_new(self) -> None:
         first = vex_csaf.plan([parse(doc())], OBSERVED, [], [CVE])
@@ -554,14 +613,14 @@ class TestPlan:
         assert p.withdrawn == 2 and p.written == 3
 
     def test_not_observed_not_held_or_another_publisher_is_never_withdrawn(self) -> None:
-        alas_rows = _current(_alas_plan())
+        rows = _current(vex_csaf.plan([parse(doc())], OBSERVED, [], [CVE]))
         other = [
-            {**alas_rows[0], "source_key": json.dumps(["csaf", "https://example.invalid", CVE, "a", "b", "c", "fixed"])}
+            {**rows[0], "source_key": json.dumps(["csaf", "https://example.invalid", CVE, "a", "b", "c", "fixed"])}
         ]
-        assert vex_csaf.plan([], [], alas_rows, [CVE]).withdrawn == 0  # not observed
-        assert vex_csaf.plan([], OBSERVED, alas_rows, []).withdrawn == 0  # the vulnerability read left it out
+        assert vex_csaf.plan([], [], rows, [CVE]).withdrawn == 0  # not observed
+        assert vex_csaf.plan([], OBSERVED, rows, []).withdrawn == 0  # the vulnerability read left it out
         assert vex_csaf.plan([], OBSERVED, other, [CVE]).withdrawn == 0  # another publisher's claim
-        assert vex_csaf.plan([], OBSERVED, alas_rows, [CVE]).withdrawn == 3  # absent: every claim taken back
+        assert vex_csaf.plan([], OBSERVED, rows, [CVE]).withdrawn == 3  # absent: every claim taken back
 
     def test_one_claim_read_twice_is_written_once(self) -> None:
         """Two records of one publisher's document (two feeds) never put one key twice in the batch (review round 2)."""
@@ -578,14 +637,68 @@ class TestPlan:
         p = vex_csaf.plan([parse(doc())], OBSERVED, [], [])
         assert p.envelopes == [] and p.skipped_no_vulnerability == 3
 
-    def test_the_two_key_readers_know_both_producers(self) -> None:
-        assert (
-            vex_csaf.owner_of_statement(json.dumps(["alas", CVE, "amzn2", "core", "curl", "NotAffected"]))
-            == OBSERVED[0]
-        )
+    def test_the_two_key_readers_know_only_csaf_keys(self) -> None:
+        csaf_key = json.dumps(["csaf", csaf.AMAZON_LINUX_NAMESPACE, CVE, "amzn2", "core", "curl", "fixed"])
+        assert vex_csaf.owner_of_statement(csaf_key) == OBSERVED[0]
+        assert vex_csaf.owner_of_statement(json.dumps(["alas", CVE, "amzn2", "core", "curl", "NotAffected"])) is None
         assert vex_csaf.owner_of_rating(f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{CVE}") == OBSERVED[0]
-        assert vex_csaf.owner_of_rating(f"alas:{CVE}") == OBSERVED[0]
+        assert vex_csaf.owner_of_rating(f"alas:{CVE}") is None
         assert vex_csaf.owner_of_rating(f"cna:mitre:{CVE}#") is None
+
+
+# -- retiring the removed alas source's claims (Q51b) ----------------------------------------------------------
+
+REPLACED = CVE  # Amazon's CSAF document for it is in the store
+UNREPLACED = "CVE-2024-6387"  # no CSAF document for it is in the store
+
+
+def _states(envelopes: list[dict], entity_type: str) -> dict[str, str]:
+    return {e["node"]["source_key"]: e["node"]["state"] for e in envelopes if e["entity"]["entity_type"] == entity_type}
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-9")
+class TestRetirement:
+    def test_every_alas_claim_is_withdrawn_replaced_or_not(self) -> None:
+        """Both sides: the CVE a CSAF document replaced ends with its CSAF claims current and its alas ones withdrawn;
+        the CVE no CSAF document replaced ends with its alas claims withdrawn and nothing current."""
+        legacy = [_legacy_alas(REPLACED), _legacy_alas(UNREPLACED)]
+        statements = [row for p in legacy for row in _current(p)]
+        rated = {k: v for p in legacy for k, v in _alas_ratings(p).items()}
+        retired = vex.retire_alas(statements, rated)
+        cut = vex_csaf.plan([parse(doc())], OBSERVED, [], [REPLACED, UNREPLACED])
+        vex_csaf.add_ratings(cut, [parse(doc())], OBSERVED, {}, [REPLACED, UNREPLACED])
+        before = {row["source_key"]: row["state"] for row in statements}
+        after = {**before, **_states(retired.envelopes + cut.envelopes, vex.STATEMENT_TYPE)}
+        current = {k for k, state in after.items() if state == vex.CURRENT}
+        assert {json.loads(k)[0] for k in current} == {"csaf"} and len(current) == 3
+        assert {json.loads(k)[2] for k in current} == {REPLACED}
+        withdrawn = {json.loads(k)[1] for k, state in after.items() if state == vex.WITHDRAWN}
+        assert withdrawn == {REPLACED, UNREPLACED} and retired.withdrawn == len(statements)
+        rating_states = {
+            **_states(retired.envelopes, ratings.RATING_TYPE),
+            **_states(cut.envelopes, ratings.RATING_TYPE),
+        }
+        assert rating_states == {
+            f"alas:{REPLACED}": "withdrawn",
+            f"alas:{UNREPLACED}": "withdrawn",
+            f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{REPLACED}": "current",
+        }
+
+    def test_a_withdrawal_resends_every_field_as_stored_and_no_edge(self) -> None:
+        legacy = _legacy_alas(UNREPLACED)
+        retired = vex.retire_alas(_current(legacy), _alas_ratings(legacy))
+        assert all(e["entity"]["entity_type"] != "edge" for e in retired.envelopes)
+        before = {n["source_key"]: n for n in _current(legacy)}
+        for node in _current(retired):
+            assert node == {**before[node["source_key"]], "state": vex.WITHDRAWN}
+        (rating,) = [e["node"] for e in retired.envelopes if e["entity"]["entity_type"] == ratings.RATING_TYPE]
+        assert rating == {**_alas_ratings(legacy)[f"alas:{UNREPLACED}"], "state": "withdrawn"}
+
+    def test_only_alas_keys_are_retired(self) -> None:
+        csaf_rows = _current(vex_csaf.plan([parse(doc())], OBSERVED, [], [CVE]))
+        others = {f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{CVE}": {"source_key": "x"}, f"cna:mitre:{CVE}#": {}}
+        retired = vex.retire_alas(csaf_rows, others)
+        assert retired.envelopes == [] and (retired.withdrawn, retired.ratings_withdrawn) == (0, 0)
 
 
 class CsafGrid:
@@ -629,31 +742,44 @@ def _enrich(home, grid, enabled=True):  # type: ignore[no-untyped-def]
 @pytest.mark.spec("req-vuln-mosaic-csaf-vex-6")
 class TestHook:
     def test_statements_streams_and_rating_join_the_one_batch(self, home) -> None:
-        alas_plan = _alas_plan()
-        out = _enrich(_seeded(home), CsafGrid(statements=_current(alas_plan), rated=_alas_ratings(alas_plan).values()))
+        legacy = _legacy_alas()
+        out = _enrich(_seeded(home), CsafGrid(statements=_current(legacy), rated=_alas_ratings(legacy).values()))
         types = [n["entity"]["entity_type"] for n in out.grift_nodes]
         assert types.count(vex.STATEMENT_TYPE) == 6 and types.count(vex.STREAM_TYPE) == 3
         assert types.count(ratings.RATING_TYPE) == 2
         assert (out.vex_current, out.vex_withdrawn, out.ratings_current, out.ratings_withdrawn) == (3, 3, 1, 1)
         refs = [e["entity"]["ref"] for e in out.grift_nodes + out.grift_edges]
-        assert len(refs) == len(set(refs)) and all(r.startswith("csaf-") for r in refs)
-        assert not out.csaf_vex_not_planned and not out.alas_not_planned
+        assert len(refs) == len(set(refs)) and all(r.startswith(("csaf-", "alas-")) for r in refs)
+        assert not out.csaf_vex_not_planned and not out.alas_retirement_not_planned
 
     def test_a_failed_read_plans_nothing_and_is_named(self, home) -> None:
         out = _enrich(_seeded(home), CsafGrid(fail_on=vex.STATEMENT_TYPE))
-        assert out.grift_nodes == [] and out.csaf_vex_not_planned
+        assert out.grift_nodes == [] and out.csaf_vex_not_planned and out.alas_retirement_not_planned
         assert any(p.startswith("csaf_vex: no statement or rating was written") for p in out.problems)
+        assert any(p.startswith("alas retirement: nothing was withdrawn") for p in out.problems)
 
-    def test_off_means_nothing_is_read_or_written(self, home) -> None:
-        out = _enrich(_seeded(home), CsafGrid(fail_on=vex.STATEMENT_TYPE), enabled=False)
-        assert out.grift_nodes == [] and not out.csaf_vex_not_planned and not out.problems
+    @pytest.mark.spec("req-vuln-mosaic-csaf-vex-9")
+    def test_off_writes_no_csaf_claim_and_still_retires_the_alas_ones(self, home) -> None:
+        """The retirement runs whatever sources are enabled: no source restates an alas claim any more."""
+        legacy = _legacy_alas(UNREPLACED)
+        grid = CsafGrid(held=(UNREPLACED,), statements=_current(legacy), rated=_alas_ratings(legacy).values())
+        out = _enrich(_seeded(home), grid, enabled=False)
+        assert {n["node"]["state"] for n in out.grift_nodes} == {"withdrawn"} and out.grift_edges == []
+        assert (out.vex_current, out.vex_withdrawn, out.ratings_withdrawn) == (0, legacy.written, 1)
+        assert not out.csaf_vex_not_planned and not out.problems
+
+    def test_a_grid_with_no_alas_claims_retires_nothing(self, home) -> None:
+        out = _enrich(_seeded(home), CsafGrid(), enabled=False)
+        assert out.grift_nodes == [] and not out.problems and not out.alas_retirement_not_planned
 
 
 @pytest.mark.django_db
 @pytest.mark.spec("req-vuln-mosaic-csaf-vex-7")
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-9")
 def test_the_cut_over_lands_on_a_real_grid() -> None:
-    """Amazon's per-CVE claims land, then the CSAF plan for the same CVE withdraws every one and writes its own
-    against the same streams: no stream is left with two current statements for the CVE."""
+    """The removed source's claims for two CVEs are on the grid. A run with Amazon's CSAF document for one of them
+    leaves that CVE's CSAF statements current on the same streams, and every alas claim withdrawn, the replaced
+    CVE's and the unreplaced one's: no stream is left with two current statements for a CVE."""
     from tap_plugin.vuln_mosaic.collectors.refresh.collector import statements_document
 
     from tap_grid.grift import grift_import
@@ -661,19 +787,23 @@ def test_the_cut_over_lands_on_a_real_grid() -> None:
     from tap_grid.registry import get_model_class
     from tap_grid.services import create_node
 
-    assert create_node(vex.VULNERABILITY_TYPE, {"vuln_id": CVE}).success
+    for cve_id in (REPLACED, UNREPLACED):
+        assert create_node(vex.VULNERABILITY_TYPE, {"vuln_id": cve_id}).success
 
-    def land(p: vex.Plan) -> None:
-        nodes = [e for e in p.envelopes if e["entity"]["entity_type"] != "edge"]
-        edges = [e for e in p.envelopes if e["entity"]["entity_type"] == "edge"]
+    def land(envelopes: list[dict]) -> None:
+        nodes = [e for e in envelopes if e["entity"]["entity_type"] != "edge"]
+        edges = [e for e in envelopes if e["entity"]["entity_type"] == "edge"]
         result = grift_import(statements_document(nodes, edges))
         assert result.success, result.errors
 
-    land(_alas_plan())
+    legacy = [_legacy_alas(REPLACED), _legacy_alas(UNREPLACED)]
+    land([e for p in legacy for e in p.envelopes])
     statement = get_model_class(vex.STATEMENT_TYPE)
     rating = get_model_class(ratings.RATING_TYPE)
     streams = get_model_class(vex.STREAM_TYPE)
-    assert statement.objects.live().filter(state="current").count() == 3 and streams.objects.live().count() == 3
+    legacy_count = sum(p.written for p in legacy)
+    assert statement.objects.live().filter(state="current").count() == legacy_count
+    stream_count = streams.objects.live().count()
 
     def as_row(row):  # type: ignore[no-untyped-def]
         out = {name: getattr(row, name) for name in vex.STATEMENT_FIELDS}
@@ -681,33 +811,44 @@ def test_the_cut_over_lands_on_a_real_grid() -> None:
             out[name] = out[name].isoformat() if out[name] is not None else None
         return out
 
-    current = [as_row(r) for r in statement.objects.live().filter(state="current")]
-    held_ratings = {
-        r.source_key: {
-            n: getattr(r, n)
-            for n in ("source_key", "issuer", "rating", "scale", "cvss_score", "cvss_vector", "cvss_version")
+    def held_ratings(prefix: str) -> dict[str, dict]:
+        return {
+            r.source_key: {
+                n: getattr(r, n)
+                for n in ("source_key", "issuer", "rating", "scale", "cvss_score", "cvss_vector", "cvss_version")
+            }
+            for r in rating.objects.live().filter(state="current", source_key__startswith=prefix)
         }
-        for r in rating.objects.live().filter(state="current")
-    }
+
+    current = [as_row(r) for r in statement.objects.live().filter(state="current")]
     record = parse(doc())
-    cut = vex_csaf.plan([record], OBSERVED, current, [CVE])
-    vex_csaf.add_ratings(cut, [record], OBSERVED, held_ratings, [CVE])
-    land(cut)
-    land(cut)  # a rerun keeps one node each
+    held = [REPLACED, UNREPLACED]
+    cut = vex_csaf.plan([record], OBSERVED, [r for r in current if vex_csaf.owner_of_statement(r["source_key"])], held)
+    vex_csaf.add_ratings(cut, [record], OBSERVED, held_ratings("csaf:"), held)
+    retired = vex.retire_alas(current, held_ratings(vex.RATING_PREFIX))
+    land(cut.envelopes + retired.envelopes)
+    land(cut.envelopes + retired.envelopes)  # a rerun keeps one node each
 
     live = statement.objects.live()
-    assert live.filter(state="current").count() == 3 and live.filter(state="withdrawn").count() == 3
-    assert all(json.loads(s.source_key)[0] == "csaf" for s in live.filter(state="current"))
+    assert live.filter(state="current").count() == 3 and live.filter(state="withdrawn").count() == legacy_count
+    assert all(
+        json.loads(s.source_key)[:3] == ["csaf", csaf.AMAZON_LINUX_NAMESPACE, REPLACED]
+        for s in live.filter(state="current")
+    )
+    assert {json.loads(s.source_key)[1] for s in live.filter(state="withdrawn")} == {REPLACED, UNREPLACED}
     assert all(json.loads(s.source_key)[0] == "alas" for s in live.filter(state="withdrawn"))
     assert all(s.stated_at is not None for s in live.filter(state="current"))
-    assert streams.objects.live().count() == 3  # the same streams, keyed the same way
+    assert streams.objects.live().count() == stream_count  # the same streams, keyed the same way
     for stream in streams.objects.live():
         on_it = Edge.objects.live().filter(to_entity=stream.entity, edge_type=vex.SCOPED_TO)
-        assert live.filter(entity__in=[e.from_entity for e in on_it], state="current").count() == 1
+        assert live.filter(entity__in=[e.from_entity for e in on_it], state="current").count() <= 1
     assert {r.source_key: r.state for r in rating.objects.live()} == {
-        f"alas:{CVE}": "withdrawn",
-        f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{CVE}": "current",
+        f"alas:{REPLACED}": "withdrawn",
+        f"alas:{UNREPLACED}": "withdrawn",
+        f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{REPLACED}": "current",
     }
+    # The withdrawn alas rating keeps its RATES edge from when it was written: the retirement re-sends no edge.
+    assert Edge.objects.live().filter(edge_type=ratings.RATES).count() == 3
 
 
 # -- absence is proved by the document's own 404, never by the list alone (Q46b) ------------------------------

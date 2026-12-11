@@ -38,8 +38,7 @@ from tap_plugin.vuln_mosaic.ids import validate_cve_id
 from tap_plugin.vuln_mosaic.integrity import MAX_RECORD_BYTES, IntegrityError
 from tap_plugin.vuln_mosaic.settings import CsafFeed
 
-#: Amazon Linux's CSAF namespace. The per-CVE JSON source (``alas``) wrote the same publisher's claims, so its
-#: statements and ratings are this publisher's for the cut-over (Q35f: withdraw and rewrite).
+#: Amazon Linux's CSAF namespace: the only one the ``amazon_linux`` mapper reads.
 AMAZON_LINUX_NAMESPACE = "https://alas.aws.amazon.com"
 STATUS_MAP = {
     "fixed": "fixed",
@@ -50,7 +49,8 @@ STATUS_MAP = {
 #: The package-URL type and namespace of an Amazon Linux package.
 _AMAZON_PURL = "pkg:rpm/amazonlinux/"
 ECOSYSTEM = "rpm"
-#: A package with no opt-in repository ships from ``core`` (req-vuln-mosaic-alas-6), stated, never empty.
+#: A package with no opt-in repository ships from ``core``, stated, never empty: Amazon's advisory pages name it
+#: "Core" ("Amazon Linux 2 - Core") and the AL2023 user guide names the repository ``core``.
 CORE_REPOSITORY = "core"
 CVSS_SCALE = "CVSS v{version} qualitative severity rating (FIRST)"
 _INSTANT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
@@ -111,8 +111,8 @@ def _check_provider_metadata(raw: bytes, feed: CsafFeed) -> Publisher:
         or {urlsplit(feed.provider_metadata_url).hostname, urlsplit(feed.vex_directory_url).hostname}
         != {urlsplit(AMAZON_LINUX_NAMESPACE).hostname}
     ):
-        # The Amazon Linux mapper also owns the per-CVE source's claims for the cut-over, so it reads only Amazon's
-        # own feed, on Amazon's own host, never a feed that merely names Amazon's namespace (review round 1).
+        # The Amazon Linux mapper writes Amazon Linux's claims, so it reads only Amazon's own feed, on Amazon's own
+        # host, never a feed that merely names Amazon's namespace (review round 1).
         raise IntegrityError("the amazon_linux mapper reads only Amazon Linux's own feed on its own host")
     return Publisher(namespace, name)
 

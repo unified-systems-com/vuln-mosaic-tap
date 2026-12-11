@@ -23,7 +23,7 @@ from tap_plugin.vuln_mosaic.locking import LockBusy
 from tap_plugin.vuln_mosaic.outcome import RunReport, SourceOutcome
 from tap_plugin.vuln_mosaic.refresh import ORDER, run_refresh
 from tap_plugin.vuln_mosaic.settings import Settings, SettingsError, load_settings
-from tap_plugin.vuln_mosaic.sources import alas, csaf_vex, cvelist, epss, ghsa, kev, nvd, osv
+from tap_plugin.vuln_mosaic.sources import csaf_vex, cvelist, epss, ghsa, kev, nvd, osv
 
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.collectors.config import CollectorConfig
@@ -63,7 +63,6 @@ _HOSTS = {
     "nvd": nvd.HOSTS,
     "osv": osv.HOSTS,
     "ghsa": ghsa.HOSTS,
-    "alas": alas.HOSTS,
 }
 
 
@@ -314,7 +313,7 @@ def _submit_statements(ctx: CollectionContext, report: RunReport) -> None:
         ctx.report.scope_done(_STATEMENTS_SCOPE, "not_attempted", reason="grid_write_failed")
         return
     # A source whose statements could not be planned leaves the scope partial, whatever else lands.
-    not_planned = "alas_not_planned" if enrich.alas_not_planned else None
+    not_planned = "alas_retirement_not_planned" if enrich.alas_retirement_not_planned else None
     not_planned = "csaf_vex_not_planned" if enrich.csaf_vex_not_planned else not_planned
     landed = "partial" if not_planned else "complete"
     reason = {"reason": not_planned} if not_planned else {}
