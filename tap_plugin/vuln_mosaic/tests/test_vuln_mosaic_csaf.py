@@ -1,0 +1,705 @@
+"""The CSAF 2.0 VEX source and its statements (req-vuln-mosaic-csaf-vex).
+
+The documents under ``corpus/csaf`` are Amazon Linux's own, read 2026-12-11 from
+``alas.aws.amazon.com/data/csaf/v2/vex/``, beside Amazon's per-CVE JSON for the same CVEs
+(``alas-<CVE>.json``, from ``explore.alas.aws.amazon.com``) so the two can be compared row by row.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from tap_plugin.vuln_mosaic import alas as alas_mod
+from tap_plugin.vuln_mosaic import csaf, ratings, vex, vex_csaf
+from tap_plugin.vuln_mosaic.integrity import IntegrityError
+from tap_plugin.vuln_mosaic.settings import SettingsError, parse_settings
+from tap_plugin.vuln_mosaic.sources import csaf_vex as source
+from tap_plugin.vuln_mosaic.store import RecordStore
+
+from .conftest import FakeOpener, fetcher_for, make_context
+
+CORPUS = Path(__file__).parent / "corpus" / "csaf"
+METADATA_URL = "https://alas.aws.amazon.com/.well-known/csaf/provider-metadata.json"
+VEX_DIR = "https://alas.aws.amazon.com/data/csaf/v2/vex/"
+FEED = {
+    "name": "amazon",
+    "provider_metadata_url": METADATA_URL,
+    "vex_directory_url": VEX_DIR,
+    "product_mapper": "amazon_linux",
+}
+AMAZON = csaf.Publisher(csaf.AMAZON_LINUX_NAMESPACE, "Amazon Linux")
+SAMPLES = ("CVE-2024-6387", "CVE-2026-89550", "CVE-2026-124333", "CVE-2021-44228")
+CVE = "CVE-2026-124333"  # amzn2 NotAffected, amzn2023 and amzn2027 PendingFix
+PATH = "2026/cve-2026-124333.json"
+DOC_URL = VEX_DIR + PATH
+
+
+def doc(cve_id: str = CVE) -> bytes:
+    return (CORPUS / f"{cve_id.lower()}.json").read_bytes()
+
+
+def amazon_json(cve_id: str = CVE) -> bytes:
+    return (CORPUS / f"alas-{cve_id}.json").read_bytes()
+
+
+def sha(raw: bytes, name: str = "x.json") -> bytes:
+    return f"{hashlib.sha512(raw).hexdigest()}  {name}\n".encode()
+
+
+def parse(raw: bytes, cve_id: str = CVE) -> csaf.CsafRecord:
+    return csaf.parse_document(raw, cve_id, AMAZON, "amazon_linux")
+
+
+def mutate(change) -> bytes:  # type: ignore[no-untyped-def]
+    data = json.loads(doc())
+    change(data)
+    return json.dumps(data).encode()
+
+
+def _settings(**extra: object):  # type: ignore[no-untyped-def]
+    return parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [FEED], **extra}}})
+
+
+# -- settings -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-1")
+class TestSettings:
+    def test_off_by_default_and_named_feeds_when_on(self) -> None:
+        assert parse_settings({}).sources["csaf_vex"].enabled is False
+        feed = _settings().sources["csaf_vex"].feeds[0]
+        assert (feed.name, feed.product_mapper, feed.hosts) == (
+            "amazon",
+            "amazon_linux",
+            frozenset({"alas.aws.amazon.com"}),
+        )
+        assert source.hosts(_settings()) == frozenset({"alas.aws.amazon.com"})
+
+    def test_an_enabled_source_names_its_feeds(self) -> None:
+        with pytest.raises(SettingsError, match="names its feeds"):
+            parse_settings({"sources": {"csaf_vex": {"enabled": True}}})
+
+    def test_it_replaces_alas_and_never_runs_beside_it(self) -> None:
+        with pytest.raises(SettingsError, match="replaces alas"):
+            parse_settings({"sources": {"alas": {"enabled": True}, "csaf_vex": {"enabled": True, "feeds": [FEED]}}})
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {**FEED, "product_mapper": "red_hat"},
+            {**FEED, "vex_directory_url": "https://alas.aws.amazon.com/data/csaf/v2/vex"},
+            {**FEED, "provider_metadata_url": "http://alas.aws.amazon.com/.well-known/csaf/provider-metadata.json"},
+            {k: v for k, v in FEED.items() if k != "product_mapper"},
+        ],
+    )
+    def test_a_feed_missing_or_misnaming_a_part_is_refused(self, bad: dict) -> None:
+        with pytest.raises(SettingsError):
+            parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [bad]}}})
+
+    def test_two_feeds_reading_one_publisher_are_refused(self) -> None:
+        with pytest.raises(SettingsError, match="one publisher's metadata"):
+            parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [FEED, {**FEED, "name": "amazon-b"}]}}})
+
+    def test_two_feeds_with_one_name_are_refused(self) -> None:
+        with pytest.raises(SettingsError, match="share a name"):
+            parse_settings(
+                {
+                    "sources": {
+                        "csaf_vex": {
+                            "enabled": True,
+                            "feeds": [
+                                FEED,
+                                {**FEED, "product_mapper": "amazon_linux", "vex_directory_url": VEX_DIR + "x/"},
+                            ],
+                        }
+                    }
+                }
+            )
+
+
+# -- the feed's index files -----------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-2")
+class TestFeedFiles:
+    def test_the_metadata_names_the_publisher(self) -> None:
+        pub = csaf.check_provider_metadata(
+            (CORPUS / "provider-metadata.json").read_bytes(), _settings().sources["csaf_vex"].feeds[0]
+        )
+        assert pub == AMAZON
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda d: d.update(canonical_url="https://example.invalid/provider-metadata.json"),
+            lambda d: d.update(
+                distributions=[{"directory_url": "https://alas.aws.amazon.com/data/csaf/v2/advisories/"}]
+            ),
+            lambda d: d.pop("publisher"),
+        ],
+    )
+    def test_metadata_for_another_feed_is_refused(self, change) -> None:  # type: ignore[no-untyped-def]
+        data = json.loads((CORPUS / "provider-metadata.json").read_bytes())
+        change(data)
+        with pytest.raises(IntegrityError):
+            csaf.check_provider_metadata(json.dumps(data).encode(), _settings().sources["csaf_vex"].feeds[0])
+
+    def test_the_amazon_mapper_reads_only_amazons_own_host(self) -> None:
+        """A feed elsewhere that names Amazon's namespace would own the alas claims at the cut-over (review round 1)."""
+        url = "https://mirror.example.invalid/.well-known/csaf/provider-metadata.json"
+        directory = "https://mirror.example.invalid/vex/"
+        data = json.loads((CORPUS / "provider-metadata.json").read_bytes())
+        data.update(canonical_url=url, distributions=[{"directory_url": directory}])
+        elsewhere = {**FEED, "provider_metadata_url": url, "vex_directory_url": directory}
+        feed = parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [elsewhere]}}}).sources["csaf_vex"]
+        with pytest.raises(IntegrityError, match="Amazon Linux's own feed"):
+            csaf.check_provider_metadata(json.dumps(data).encode(), feed.feeds[0])
+
+    def test_metadata_of_an_unexpected_shape_is_refused_not_raised(self) -> None:
+        data = json.loads((CORPUS / "provider-metadata.json").read_bytes())
+        data["distributions"] = [{"directory_url": {"not": "a string"}}]
+        with pytest.raises(IntegrityError):
+            csaf.check_provider_metadata(json.dumps(data).encode(), _settings().sources["csaf_vex"].feeds[0])
+
+    def test_paths_come_from_the_list_never_from_the_id(self) -> None:
+        got = csaf.parse_changes(
+            b'"2010/cve-2009-3743.json","2026-01-02T03:04:05Z"\n"2026/cve-2026-124333.json","2026-12-11T10:00:00Z"\n'
+        )
+        assert got["CVE-2009-3743"] == csaf.Change("2010/cve-2009-3743.json", "2026-01-02T03:04:05Z")
+        assert got[CVE].path == PATH
+
+    def test_the_latest_change_of_a_repeated_row_is_kept(self) -> None:
+        got = csaf.parse_changes(
+            b'"2026/cve-2026-124333.json","2026-12-10T00:00:00Z"\n"2026/cve-2026-124333.json","2026-12-11T00:00:00Z"\n'
+        )
+        assert got[CVE].changed_at == "2026-12-11T00:00:00Z"
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            b'"2026/cve-2026-124333.json"\n',
+            b'"2026/cve-2026-124333.json","yesterday"\n',
+            b'"../etc/passwd","2026-12-11T00:00:00Z"\n',
+            b'"2026/cve-2026-124333.json","2026-12-11T00:00:00Z"\n"2025/cve-2026-124333.json","2026-12-11T00:00:00Z"\n',
+        ],
+    )
+    def test_one_bad_row_refuses_the_whole_list(self, raw: bytes) -> None:
+        with pytest.raises(IntegrityError):
+            csaf.parse_changes(b'"2024/cve-2024-6387.json","2024-07-04T00:00:00Z"\n' + raw)
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-5")
+class TestIntegrity:
+    def test_a_document_matching_its_digest_passes(self) -> None:
+        csaf.check_integrity(doc(), sha(doc()))
+
+    def test_a_tampered_body_fails(self) -> None:
+        tampered = doc().replace(b"known_not_affected", b"fixed")
+        with pytest.raises(IntegrityError, match="does not match"):
+            csaf.check_integrity(tampered, sha(doc()))
+
+    @pytest.mark.parametrize("digest", [b"", b"not a digest", b"abc123  x.json"])
+    def test_a_digest_file_with_no_digest_fails(self, digest: bytes) -> None:
+        with pytest.raises(IntegrityError):
+            csaf.check_integrity(doc(), digest)
+
+    def test_amazons_published_digest_matches_its_document(self) -> None:
+        # The real .sha512 Amazon serves beside 2024/cve-2024-6387.json, read 2026-12-11.
+        published = b"2643d301d0fc5aea455d4687eaf5794c32ed14a24d03544d0e114cd7e647e56b050fd276d728baebb7dfee316c6d49c8843fa28e142da4afc11b027ecf9b8813  cve-2024-6387.json\n"
+        csaf.check_integrity(doc("CVE-2024-6387"), published)
+
+
+# -- one document ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-3")
+class TestParse:
+    @pytest.mark.parametrize("cve_id", SAMPLES)
+    def test_a_sample_cves_statements_match_amazons_per_cve_record(self, cve_id: str) -> None:
+        """The CSAF claims are Amazon's per-CVE JSON claims, row for row: opt-in repositories, livepatch packages,
+        all four status words and a new platform (amzn2027)."""
+        ours = {(s.platform, s.repository, s.package, s.status) for s in parse(doc(cve_id), cve_id).statements}
+        theirs = {
+            (s.platform, s.repository, s.package, s.status)
+            for s in alas_mod.parse_record(amazon_json(cve_id), cve_id).statements
+        }
+        assert ours == theirs and ours
+
+    def test_the_claim_keeps_the_csaf_status_and_its_remediation(self) -> None:
+        claims = {(s.platform, s.claim, s.status) for s in parse(doc()).statements}
+        assert claims == {
+            ("amzn2", "known_not_affected", "not_affected"),
+            ("amzn2023", "known_affected/none_available", "affected"),
+            ("amzn2027", "known_affected/none_available", "affected"),
+        }
+        no_fix = {s.claim for s in parse(doc("CVE-2026-89550"), "CVE-2026-89550").statements if s.status == "affected"}
+        assert no_fix == {"known_affected/no_fix_planned"}
+
+    def test_the_status_is_part_of_the_statement_key(self) -> None:
+        st = next(s for s in parse(doc()).statements if s.platform == "amzn2")
+        assert json.loads(st.source_key) == [
+            "csaf",
+            csaf.AMAZON_LINUX_NAMESPACE,
+            CVE,
+            "amzn2",
+            "core",
+            "curl",
+            "known_not_affected",
+        ]
+        assert st.stream_key == {"ecosystem": "rpm", "distro": "amzn2", "repository": "core", "name": "curl"}
+
+    def test_justification_only_from_a_flag_and_impact_from_the_threat(self) -> None:
+        sts = {s.platform: s for s in parse(doc()).statements}
+        assert all(s.justification is None for s in sts.values())  # Amazon gives no flag
+        assert sts["amzn2"].impact_statement.startswith("Amazon Linux has not shipped the package")
+        flagged = mutate(
+            lambda d: d["vulnerabilities"][0].update(
+                flags=[{"label": "component_not_present", "product_ids": ["amzn2:curl"]}]
+            )
+        )
+        assert {s.platform: s.justification for s in parse(flagged).statements}["amzn2"] == "component_not_present"
+
+    def test_times_are_the_documents_instants(self) -> None:
+        sts = parse(doc("CVE-2024-6387"), "CVE-2024-6387").statements
+        fixed = next(s for s in sts if s.status == "fixed")
+        assert fixed.stated_at == "2024-06-26T00:00:00Z" and fixed.revised_at == "2024-07-04T00:00:00Z"
+        assert fixed.advisories == ("ALAS2023-2024-649",)
+        assert fixed.action_statement == "Update openssh on amzn2023 to the release in ALAS2023-2024-649."
+        assert next(s for s in sts if s.status == "not_affected").stated_at == "2024-07-01T00:00:00Z"
+
+    def test_the_rating_is_the_cvss_only(self) -> None:
+        """No Amazon severity word (Q35c): the rating is the CVSS group's own, on the CVSS scale."""
+        rating = parse(doc("CVE-2021-44228"), "CVE-2021-44228").rating
+        assert rating == csaf.Rating(
+            "CVE-2021-44228",
+            "CRITICAL",
+            "CVSS v3.1 qualitative severity rating (FIRST)",
+            9.8,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "3.1",
+        )
+        assert json.loads(amazon_json("CVE-2021-44228"))["severity"] == "Critical"  # Amazon's own word, not written
+
+    def test_two_different_scores_at_one_version_give_no_rating(self) -> None:
+        def two(d):  # type: ignore[no-untyped-def]
+            extra = copy.deepcopy(d["vulnerabilities"][0]["scores"][0])
+            extra["cvss_v3"]["baseScore"], extra["cvss_v3"]["vectorString"] = (
+                9.0,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+            )
+            d["vulnerabilities"][0]["scores"].append(extra)
+
+        assert parse(mutate(two)).rating is None
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda d: d["document"].update(category="csaf_security_advisory"),
+            lambda d: d["document"]["publisher"].update(namespace="https://example.invalid"),
+            lambda d: d["vulnerabilities"][0].update(cve="CVE-2026-1"),
+            lambda d: d["vulnerabilities"][0]["product_status"].update(first_fixed=["amzn2:curl"]),
+            lambda d: d["vulnerabilities"][0]["product_status"]["known_affected"].append("amzn9:curl"),
+            lambda d: d["product_tree"]["relationships"][0].update(category="optional_component_of"),
+            lambda d: d["product_tree"]["relationships"][0].update(relates_to_product_reference="not-amazon-linux"),
+            lambda d: d["vulnerabilities"][0].update(product_status={}),
+            lambda d: d["vulnerabilities"][0].update(product_status={"fixed": [], "known_affected": []}),
+            lambda d: d["product_tree"]["branches"][0]["branches"][-1]["product"].update(
+                product_identification_helper={"purl": "pkg:rpm/redhat/curl"}
+            ),
+            lambda d: d["vulnerabilities"][0].update(
+                flags=[{"label": "a", "product_ids": ["amzn2:curl"]}, {"label": "b", "product_ids": ["amzn2:curl"]}]
+            ),
+        ],
+    )
+    def test_a_document_the_mapper_cannot_place_whole_is_refused(self, change) -> None:  # type: ignore[no-untyped-def]
+        with pytest.raises(IntegrityError):
+            parse(mutate(change))
+
+    def test_a_fixed_binary_with_no_fixed_source_refuses_the_document(self) -> None:
+        def drop_src(d):  # type: ignore[no-untyped-def]
+            status = d["vulnerabilities"][0]["product_status"]
+            status["fixed"] = [p for p in status["fixed"] if not p.endswith(".src")]
+
+        with pytest.raises(IntegrityError, match="no fixed source package"):
+            parse(_mutate_doc("CVE-2024-6387", drop_src), "CVE-2024-6387")
+
+    def test_a_fixed_binary_is_covered_only_by_a_source_its_own_advisory_fixes(self) -> None:
+        """Another source fixed on the same platform and repository does not cover it (review round 1)."""
+        cve_id = "CVE-2026-89550"
+
+        def drop_one_advisorys_source(d):  # type: ignore[no-untyped-def]
+            vuln = d["vulnerabilities"][0]
+            group = next(
+                r
+                for r in vuln["remediations"]
+                if any("kernel6.12-" in p and p.endswith(".src") for p in r["product_ids"])
+            )
+            src = {p for p in group["product_ids"] if p.endswith(".src")}
+            group["product_ids"] = [p for p in group["product_ids"] if p not in src]
+            vuln["product_status"]["fixed"] = [p for p in vuln["product_status"]["fixed"] if p not in src]
+
+        assert any(s.platform == "amzn2023" for s in parse(doc(cve_id), cve_id).statements if s.status == "fixed")
+        with pytest.raises(IntegrityError, match="no fixed source package in their advisory"):
+            parse(_mutate_doc(cve_id, drop_one_advisorys_source), cve_id)
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda d: d["product_tree"].update(relationships=[None]),
+            lambda d: d["vulnerabilities"][0].update(flags=[{"label": "x", "product_ids": [["unhashable"]]}]),
+            lambda d: d["vulnerabilities"][0].update(remediations=["not an object"]),
+            lambda d: d["vulnerabilities"][0].update(flags=[{"label": "x", "product_ids": "amzn2:curl"}]),
+            lambda d: d["vulnerabilities"][0]["product_status"].update(known_affected=[{"pid": 1}]),
+        ],
+    )
+    def test_an_unexpected_shape_is_refused_never_raised_otherwise(self, change) -> None:  # type: ignore[no-untyped-def]
+        with pytest.raises(IntegrityError):
+            parse(mutate(change))
+
+    def test_nesting_too_deep_to_read_is_refused(self) -> None:
+        def deep(d):  # type: ignore[no-untyped-def]
+            node: dict = {"category": "vendor", "name": "x"}
+            top = node
+            for _ in range(5000):
+                child: dict = {"category": "vendor", "name": "x"}
+                node["branches"] = [child]
+                node = child
+            d["product_tree"]["branches"] = [top]
+
+        data = json.loads(doc())
+        deep(data)
+        try:
+            body = json.dumps(data).encode()
+        except RecursionError:
+            pytest.skip("this interpreter cannot even serialise the nesting")
+        with pytest.raises(IntegrityError):
+            parse(body)
+
+
+def _mutate_doc(cve_id: str, change) -> bytes:  # type: ignore[no-untyped-def]
+    data = json.loads(doc(cve_id))
+    change(data)
+    return json.dumps(data).encode()
+
+
+# -- the source -----------------------------------------------------------------------------------------------
+
+
+def _changes(*rows: tuple[str, str]) -> bytes:
+    return "".join(f'"{p}","{t}"\n' for p, t in rows).encode()
+
+
+def _routes(body: bytes | None = None, changed: str = "2026-12-11T10:00:00Z", digest: bytes | None = None) -> dict:
+    body = doc() if body is None else body
+    return {
+        METADATA_URL: ((CORPUS / "provider-metadata.json").read_bytes(), {}),
+        VEX_DIR + "changes.csv": (_changes((PATH, changed), ("2024/cve-2024-6387.json", "2024-07-04T00:00:00Z")), {}),
+        DOC_URL: (body, {}),
+        DOC_URL + ".sha512": (digest if digest is not None else sha(body), {}),
+    }
+
+
+def _ctx(home, clock, opener, ids=(CVE,)):  # type: ignore[no-untyped-def]
+    ctx = make_context(home, None, clock, _settings(), fetcher_for(opener))
+    ctx.grid_ids = tuple(ids)
+    return ctx
+
+
+def _store(home):  # type: ignore[no-untyped-def]
+    return RecordStore.open_writer(home, source.SOURCE)
+
+
+def _urls(opener: FakeOpener) -> list[str]:
+    return [url for url, _ in opener.requests]
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-2")
+class TestSource:
+    def test_reads_held_cves_only_and_unlisted_is_absent(self, home, clock) -> None:
+        opener = FakeOpener(_routes())
+        with _store(home) as store:
+            out = source.refresh(_ctx(home, clock, opener, ids=(CVE, "CVE-2099-0001", "GHSA-2222-3333-4444")), store)
+            assert out.ok, out.error
+            assert _urls(opener) == [METADATA_URL, VEX_DIR + "changes.csv", DOC_URL, DOC_URL + ".sha512"]
+            assert (out.counts["published"], out.counts["absent"]) == (1, 1)
+            assert store.get(f"amazon/{CVE}").date_updated == "2026-12-11T10:00:00Z"
+            assert store.get("amazon/CVE-2099-0001").state == source.ABSENT
+            assert source.stored_publisher(store, _settings().sources["csaf_vex"].feeds[0]) == AMAZON
+
+    def test_an_unchanged_document_is_not_fetched_again(self, home, clock) -> None:
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            again = FakeOpener(_routes())
+            out = source.refresh(_ctx(home, clock, again), store)
+            assert DOC_URL not in _urls(again) and out.counts["unchanged"] == 1
+            newer = FakeOpener(_routes(changed="2026-12-12T00:00:00Z"))
+            assert source.refresh(_ctx(home, clock, newer), store).counts["published"] == 1
+
+    @pytest.mark.parametrize("status", [403, 429])
+    def test_a_refusal_stops_the_source_for_the_run(self, home, clock, status) -> None:
+        routes = _routes()
+        routes[DOC_URL] = status
+        with _store(home) as store:
+            out = source.refresh(_ctx(home, clock, FakeOpener(routes)), store)
+        assert not out.ok and f"HTTP {status}" in out.error
+
+    def test_a_listed_document_not_served_is_a_failure_not_an_absence(self, home, clock) -> None:
+        routes = _routes()
+        routes[DOC_URL] = 404
+        with _store(home) as store:
+            out = source.refresh(_ctx(home, clock, FakeOpener(routes)), store)
+            assert not out.ok and out.counts["failed"] == 1 and store.get(f"amazon/{CVE}") is None
+
+    def test_an_unreadable_feed_marks_nothing_absent(self, home, clock) -> None:
+        routes = _routes()
+        routes[VEX_DIR + "changes.csv"] = 500
+        with _store(home) as store:
+            out = source.refresh(_ctx(home, clock, FakeOpener(routes), ids=(CVE, "CVE-2099-0001")), store)
+            assert not out.ok and out.counts["feeds_failed"] == 1 and store.held_ids() == set()
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-5")
+class TestSourceIntegrity:
+    def test_a_tampered_body_is_quarantined_and_the_held_copy_kept(self, home, clock) -> None:
+        with _store(home) as store:
+            source.refresh(_ctx(home, clock, FakeOpener(_routes())), store)
+            tampered = doc().replace(b"known_not_affected", b"fixed")
+            routes = _routes(body=tampered, changed="2026-12-12T00:00:00Z", digest=sha(doc()))
+            out = source.refresh(_ctx(home, clock, FakeOpener(routes)), store)
+            assert not out.ok and out.counts["quarantined"] == 1
+            held = store.get(f"amazon/{CVE}")
+            assert held.raw == doc() and held.date_updated == "2026-12-11T10:00:00Z"
+            assert any("does not match" in reason for _, reason in store.quarantined())
+
+    def test_a_document_that_cannot_be_read_whole_is_quarantined(self, home, clock) -> None:
+        bad = mutate(lambda d: d["vulnerabilities"][0]["product_status"].update(first_fixed=["amzn2:curl"]))
+        with _store(home) as store:
+            out = source.refresh(_ctx(home, clock, FakeOpener(_routes(body=bad))), store)
+            assert out.counts["quarantined"] == 1 and store.get(f"amazon/{CVE}") is None
+
+    def test_a_document_of_an_unexpected_shape_is_quarantined_and_the_run_goes_on(self, home, clock) -> None:
+        """A non-object relationship quarantines the one document; the source still reaches its other CVEs."""
+        bad = mutate(lambda d: d["product_tree"].update(relationships=[None]))
+        with _store(home) as store:
+            out = source.refresh(_ctx(home, clock, FakeOpener(_routes(body=bad)), ids=(CVE, "CVE-2099-0001")), store)
+            assert (out.counts["quarantined"], out.counts["absent"]) == (1, 1)
+            assert store.get(f"amazon/{CVE}") is None and store.get("amazon/CVE-2099-0001").state == source.ABSENT
+
+
+# -- the plan and the cut-over --------------------------------------------------------------------------------
+
+
+def _current(p: vex.Plan) -> list[dict]:
+    return [e["node"] for e in p.envelopes if e["entity"]["entity_type"] == vex.STATEMENT_TYPE]
+
+
+def _alas_plan(cve_id: str = CVE) -> vex.Plan:
+    record = alas_mod.parse_record(amazon_json(cve_id), cve_id)
+    out = vex.plan([record], [cve_id], [], [cve_id])
+    vex.add_ratings(out, [record], [cve_id], {}, [cve_id])
+    return out
+
+
+def _alas_ratings(p: vex.Plan) -> dict[str, dict]:
+    return {
+        e["node"]["source_key"]: e["node"] for e in p.envelopes if e["entity"]["entity_type"] == ratings.RATING_TYPE
+    }
+
+
+OBSERVED = [(csaf.AMAZON_LINUX_NAMESPACE, CVE)]
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-4")
+class TestPlan:
+    def test_statements_streams_and_edges_in_the_shared_shapes(self) -> None:
+        p = vex_csaf.plan([parse(doc())], OBSERVED, [], [CVE])
+        nodes = _current(p)
+        assert p.written == 3 and {n["status"] for n in nodes} == {"not_affected", "affected"}
+        assert all(n["source"] == "vuln_mosaic" and n["author"] == "Amazon Linux" for n in nodes)
+        assert all(n["stated_at"] and n["revised_at"] for n in nodes)
+        slugs = [e["edge"]["edge_type"] for e in p.envelopes if e["entity"]["entity_type"] == "edge"]
+        assert slugs.count(vex.ASSESSES) == 3 and slugs.count(vex.SCOPED_TO) == 3
+
+    def test_the_cut_over_withdraws_every_alas_claim_and_writes_the_csaf_ones(self) -> None:
+        alas_plan = _alas_plan()
+        p = vex_csaf.plan([parse(doc())], OBSERVED, _current(alas_plan), [CVE])
+        withdrawn = [n for n in _current(p) if n["state"] == vex.WITHDRAWN]
+        assert p.withdrawn == 3 and all(json.loads(n["source_key"])[0] == "alas" for n in withdrawn)
+        assert {n["status"] for n in withdrawn} == {"not_affected", "affected"}  # every field re-sent as stored
+        vex_csaf.add_ratings(p, [parse(doc())], OBSERVED, _alas_ratings(alas_plan), [CVE])
+        rated = {
+            e["node"]["source_key"]: e["node"]["state"]
+            for e in p.envelopes
+            if e["entity"]["entity_type"] == ratings.RATING_TYPE
+        }
+        assert rated == {f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{CVE}": "current", f"alas:{CVE}": "withdrawn"}
+
+    def test_a_changed_claim_withdraws_the_old_and_writes_the_new(self) -> None:
+        first = vex_csaf.plan([parse(doc())], OBSERVED, [], [CVE])
+        changed = mutate(
+            lambda d: d["vulnerabilities"][0]["remediations"][0].update(
+                category="no_fix_planned", details="Will not fix"
+            )
+        )
+        p = vex_csaf.plan([parse(changed)], OBSERVED, _current(first), [CVE])
+        assert p.withdrawn == 2 and p.written == 3
+
+    def test_not_observed_not_held_or_another_publisher_is_never_withdrawn(self) -> None:
+        alas_rows = _current(_alas_plan())
+        other = [
+            {**alas_rows[0], "source_key": json.dumps(["csaf", "https://example.invalid", CVE, "a", "b", "c", "fixed"])}
+        ]
+        assert vex_csaf.plan([], [], alas_rows, [CVE]).withdrawn == 0  # not observed
+        assert vex_csaf.plan([], OBSERVED, alas_rows, []).withdrawn == 0  # the vulnerability read left it out
+        assert vex_csaf.plan([], OBSERVED, other, [CVE]).withdrawn == 0  # another publisher's claim
+        assert vex_csaf.plan([], OBSERVED, alas_rows, [CVE]).withdrawn == 3  # absent: every claim taken back
+
+    def test_one_claim_read_twice_is_written_once(self) -> None:
+        """Two records of one publisher's document (two feeds) never put one key twice in the batch (review round 2)."""
+        p = vex_csaf.plan([parse(doc()), parse(doc())], OBSERVED, [], [CVE])
+        vex_csaf.add_ratings(p, [parse(doc()), parse(doc())], OBSERVED, {}, [CVE])
+        keys = [
+            e["node"]["source_key"]
+            for e in p.envelopes
+            if e["entity"]["entity_type"] != "edge" and "source_key" in e["node"]
+        ]
+        assert len(keys) == len(set(keys)) and (p.written, p.ratings_current) == (3, 1)
+
+    def test_no_statement_for_a_cve_no_vulnerability_node_holds(self) -> None:
+        p = vex_csaf.plan([parse(doc())], OBSERVED, [], [])
+        assert p.envelopes == [] and p.skipped_no_vulnerability == 3
+
+    def test_the_two_key_readers_know_both_producers(self) -> None:
+        assert (
+            vex_csaf.owner_of_statement(json.dumps(["alas", CVE, "amzn2", "core", "curl", "NotAffected"]))
+            == OBSERVED[0]
+        )
+        assert vex_csaf.owner_of_rating(f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{CVE}") == OBSERVED[0]
+        assert vex_csaf.owner_of_rating(f"alas:{CVE}") == OBSERVED[0]
+        assert vex_csaf.owner_of_rating(f"cna:mitre:{CVE}#") is None
+
+
+class CsafGrid:
+    def __init__(self, held=(CVE,), statements=(), rated=(), fail_on: str | None = None):  # type: ignore[no-untyped-def]
+        self.held, self.statements, self.rated, self.fail_on = list(held), list(statements), list(rated), fail_on
+
+    def execute(self, query, inputs):  # type: ignore[no-untyped-def]
+        if self.fail_on and self.fail_on in query:
+            raise RuntimeError("grid down")
+        after = inputs.get("after", "")
+        if vex.STATEMENT_TYPE in query:
+            return {"rows": [r for r in self.statements if r["source_key"] > after]}
+        if ratings.RATING_TYPE in query:
+            return {"rows": [r for r in self.rated if r["source_key"] > after]}
+        if "AS id" in query:
+            return {"rows": [{"id": v} for v in sorted(self.held) if v > after]}
+        return {"rows": []}
+
+    def batch(self, ops, **kw):  # type: ignore[no-untyped-def]
+        raise AssertionError("no patch expected")
+
+
+def _seeded(home):  # type: ignore[no-untyped-def]
+    feed = _settings().sources["csaf_vex"].feeds[0]
+    with _store(home) as store, store.transaction():
+        store.put(source.record_id(feed, CVE), source.PUBLISHED, "2026-12-11T10:00:00Z", doc())
+        store.set_meta(f"namespace:{feed.name}", AMAZON.namespace)
+        store.set_meta(f"author:{feed.name}", AMAZON.name)
+    return home
+
+
+def _enrich(home, grid, enabled=True):  # type: ignore[no-untyped-def]
+    from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
+
+    settings = _settings() if enabled else parse_settings({})
+    return gridwrite.enrich_grid(
+        settings, home, execute=grid.execute, batch=grid.batch, overwrite_sources=(), precedence=("CNA",)
+    )
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-6")
+class TestHook:
+    def test_statements_streams_and_rating_join_the_one_batch(self, home) -> None:
+        alas_plan = _alas_plan()
+        out = _enrich(_seeded(home), CsafGrid(statements=_current(alas_plan), rated=_alas_ratings(alas_plan).values()))
+        types = [n["entity"]["entity_type"] for n in out.grift_nodes]
+        assert types.count(vex.STATEMENT_TYPE) == 6 and types.count(vex.STREAM_TYPE) == 3
+        assert types.count(ratings.RATING_TYPE) == 2
+        assert (out.vex_current, out.vex_withdrawn, out.ratings_current, out.ratings_withdrawn) == (3, 3, 1, 1)
+        refs = [e["entity"]["ref"] for e in out.grift_nodes + out.grift_edges]
+        assert len(refs) == len(set(refs)) and all(r.startswith("csaf-") for r in refs)
+        assert not out.csaf_vex_not_planned and not out.alas_not_planned
+
+    def test_a_failed_read_plans_nothing_and_is_named(self, home) -> None:
+        out = _enrich(_seeded(home), CsafGrid(fail_on=vex.STATEMENT_TYPE))
+        assert out.grift_nodes == [] and out.csaf_vex_not_planned
+        assert any(p.startswith("csaf_vex: no statement or rating was written") for p in out.problems)
+
+    def test_off_means_nothing_is_read_or_written(self, home) -> None:
+        out = _enrich(_seeded(home), CsafGrid(fail_on=vex.STATEMENT_TYPE), enabled=False)
+        assert out.grift_nodes == [] and not out.csaf_vex_not_planned and not out.problems
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-7")
+def test_the_cut_over_lands_on_a_real_grid() -> None:
+    """Amazon's per-CVE claims land, then the CSAF plan for the same CVE withdraws every one and writes its own
+    against the same streams: no stream is left with two current statements for the CVE."""
+    from tap_plugin.vuln_mosaic.collectors.refresh.collector import statements_document
+
+    from tap_grid.grift import grift_import
+    from tap_grid.models import Edge
+    from tap_grid.registry import get_model_class
+    from tap_grid.services import create_node
+
+    assert create_node(vex.VULNERABILITY_TYPE, {"vuln_id": CVE}).success
+
+    def land(p: vex.Plan) -> None:
+        nodes = [e for e in p.envelopes if e["entity"]["entity_type"] != "edge"]
+        edges = [e for e in p.envelopes if e["entity"]["entity_type"] == "edge"]
+        result = grift_import(statements_document(nodes, edges))
+        assert result.success, result.errors
+
+    land(_alas_plan())
+    statement = get_model_class(vex.STATEMENT_TYPE)
+    rating = get_model_class(ratings.RATING_TYPE)
+    streams = get_model_class(vex.STREAM_TYPE)
+    assert statement.objects.live().filter(state="current").count() == 3 and streams.objects.live().count() == 3
+
+    def as_row(row):  # type: ignore[no-untyped-def]
+        out = {name: getattr(row, name) for name in vex.STATEMENT_FIELDS}
+        for name in ("stated_at", "revised_at"):
+            out[name] = out[name].isoformat() if out[name] is not None else None
+        return out
+
+    current = [as_row(r) for r in statement.objects.live().filter(state="current")]
+    held_ratings = {
+        r.source_key: {
+            n: getattr(r, n)
+            for n in ("source_key", "issuer", "rating", "scale", "cvss_score", "cvss_vector", "cvss_version")
+        }
+        for r in rating.objects.live().filter(state="current")
+    }
+    record = parse(doc())
+    cut = vex_csaf.plan([record], OBSERVED, current, [CVE])
+    vex_csaf.add_ratings(cut, [record], OBSERVED, held_ratings, [CVE])
+    land(cut)
+    land(cut)  # a rerun keeps one node each
+
+    live = statement.objects.live()
+    assert live.filter(state="current").count() == 3 and live.filter(state="withdrawn").count() == 3
+    assert all(json.loads(s.source_key)[0] == "csaf" for s in live.filter(state="current"))
+    assert all(json.loads(s.source_key)[0] == "alas" for s in live.filter(state="withdrawn"))
+    assert all(s.stated_at is not None for s in live.filter(state="current"))
+    assert streams.objects.live().count() == 3  # the same streams, keyed the same way
+    for stream in streams.objects.live():
+        on_it = Edge.objects.live().filter(to_entity=stream.entity, edge_type=vex.SCOPED_TO)
+        assert live.filter(entity__in=[e.from_entity for e in on_it], state="current").count() == 1
+    assert {r.source_key: r.state for r in rating.objects.live()} == {
+        f"alas:{CVE}": "withdrawn",
+        f"csaf:{csaf.AMAZON_LINUX_NAMESPACE}:{CVE}": "current",
+    }

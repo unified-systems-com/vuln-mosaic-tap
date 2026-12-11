@@ -137,6 +137,52 @@
               "minimum": 1
             }
           }
+        },
+        "csaf_vex": {
+          "description": "CSAF 2.0 VEX documents from the publishers' own feeds, for the CVEs the grid holds, written as VEX statements and CVSS ratings (req-vuln-mosaic-csaf-vex). Replaces `alas`; the two cannot both be enabled. Off by default; when enabled, every feed is named here and none is assumed. Egress hosts: each feed's provider-metadata and VEX directory hosts.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Whether the refresh fetches this source. Default false.",
+              "type": "boolean"
+            },
+            "max_age_days": {
+              "description": "The dataset is stale once its last whole check is older than this. Default 3.",
+              "type": "integer",
+              "minimum": 1
+            },
+            "feeds": {
+              "description": "The CSAF publishers to read. Required, and not empty, when the source is enabled.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "provider_metadata_url", "vex_directory_url", "product_mapper"],
+                "properties": {
+                  "name": {
+                    "description": "The operator's short name for the feed; it prefixes the feed's records in the store.",
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+                  },
+                  "provider_metadata_url": {
+                    "description": "The publisher's provider-metadata.json; its canonical_url must equal this.",
+                    "type": "string",
+                    "pattern": "^https://[^/\\s]+/\\S*provider-metadata\\.json$"
+                  },
+                  "vex_directory_url": {
+                    "description": "The VEX distribution's directory, ending in '/'; provider-metadata must list it.",
+                    "type": "string",
+                    "pattern": "^https://[^/\\s]+/\\S*/$"
+                  },
+                  "product_mapper": {
+                    "description": "How the publisher's product ids become package streams. Only Amazon Linux's is built.",
+                    "enum": ["amazon_linux"]
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
