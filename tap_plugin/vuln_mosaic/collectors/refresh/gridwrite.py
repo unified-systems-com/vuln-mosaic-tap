@@ -263,39 +263,30 @@ def enrich_grid(
             _withdraw(held_cna_ratings(execute), read, emitted, out)
         except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
             out.problems.append(f"ratings: the held ratings could not be read, none was withdrawn: {type(exc).__name__}: {str(exc)[:160]}")
-    _add_alas(settings, home, execute, out)
+    _retire_alas(execute, out)
     _add_csaf_vex(settings, home, execute, out)
     return out
 
 
-def _add_alas(settings: Settings, home: Path, execute: Execute, out: EnrichResult) -> None:
-    """Amazon Linux's statements and rating (req-vuln-mosaic-alas-vex), all or nothing: a plan that cannot be made
-    adds nothing and names why, and the CNA ratings and patches above still land."""
-    if not settings.sources["alas"].enabled:
-        return
-    from tap_plugin.vuln_mosaic.vex import plan_from_store
+def _retire_alas(execute: Execute, out: EnrichResult) -> None:
+    """Withdraw every claim the removed ``alas`` source left current (Q51b, req-vuln-mosaic-csaf-vex-9), whatever
+    sources are enabled: no source restates them any more. A failed read withdraws nothing and names why."""
+    from tap_plugin.vuln_mosaic.vex import retire_alas_from_grid
 
     try:
-        plan = plan_from_store(home, settings, execute)
-    except Exception as exc:  # unread means unknown: nothing is written or withdrawn on a guess
-        out.problems.append(f"alas: no statement or rating was written: {type(exc).__name__}: {str(exc)[:160]}")
-        out.alas_not_planned = True
+        plan = retire_alas_from_grid(execute)
+    except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
+        out.problems.append(f"alas retirement: nothing was withdrawn: {type(exc).__name__}: {str(exc)[:160]}")
+        out.alas_retirement_not_planned = True
         return
-    for envelope in plan.envelopes:
-        (out.grift_edges if envelope["entity"]["entity_type"] == "edge" else out.grift_nodes).append(envelope)
-    out.vex_current += plan.written
+    out.grift_nodes.extend(plan.envelopes)  # nodes only: a withdrawal re-sends no edge
     out.vex_withdrawn += plan.withdrawn
-    out.ratings_current += plan.ratings_current
     out.ratings_withdrawn += plan.ratings_withdrawn
-    if plan.skipped_unwritable:
-        out.problems.append(f"alas: {plan.skipped_unwritable} statement(s) skipped: a package name or status longer than the types hold")
-    if plan.skipped_no_vulnerability:
-        out.problems.append(f"alas: {plan.skipped_no_vulnerability} statement(s) skipped: their CVE has no compliance_vulnerability node")
 
 
 def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichResult) -> None:
-    """The CSAF feeds' statements and ratings (req-vuln-mosaic-csaf-vex-6), all or nothing, as for Amazon Linux's
-    per-CVE source: a plan that cannot be made adds nothing and names why, and everything else still lands."""
+    """The CSAF feeds' statements and ratings (req-vuln-mosaic-csaf-vex-6), all or nothing: a plan that cannot be
+    made adds nothing and names why, and everything else still lands."""
     if not settings.sources["csaf_vex"].enabled:
         return
     from tap_plugin.vuln_mosaic.vex_csaf import plan_from_store

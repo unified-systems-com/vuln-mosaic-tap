@@ -40,9 +40,9 @@ class EnrichResult:
     grift_edges: list[dict[str, Any]] = field(default_factory=list)
     ratings_current: int = 0
     ratings_withdrawn: int = 0
-    vex_current: int = 0  # Amazon Linux statements written current this run (req-vuln-mosaic-alas-vex)
+    vex_current: int = 0  # VEX statements written current this run (req-vuln-mosaic-csaf-vex)
     vex_withdrawn: int = 0
-    alas_not_planned: bool = False  # the Amazon Linux plan could not be made: the statements scope is partial
+    alas_retirement_not_planned: bool = False  # the removed alas source's claims could not be read: scope partial
     csaf_vex_not_planned: bool = False  # the CSAF VEX plan could not be made: the statements scope is partial
 
 

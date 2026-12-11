@@ -401,7 +401,8 @@ def test_the_grid_is_read_lazily_not_all_at_once(home, monkeypatch) -> None:  # 
     grid = Grid([_row(n) for n in range(1, 9)])
 
     def execute(query, inputs):
-        pages.append(inputs["after"])
+        if "compliance_vex_statement" not in query and "compliance_vulnerability_rating" not in query:
+            pages.append(inputs["after"])  # the vulnerability pages; the alas retirement's two reads are its own
         return grid.execute(query, inputs)
 
     out = gridwrite.enrich_grid(

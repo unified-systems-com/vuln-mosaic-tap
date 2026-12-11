@@ -18,7 +18,7 @@ import jsonschema
 
 from tap_plugin.vuln_mosaic.home import resolve_home
 
-SOURCES = ("cvelist", "kev", "epss", "nvd", "osv", "ghsa", "alas", "csaf_vex")
+SOURCES = ("cvelist", "kev", "epss", "nvd", "osv", "ghsa", "csaf_vex")
 DEFAULT_MAX_AGE_DAYS = 3
 _DEFAULT_ENABLED = {
     "cvelist": True,
@@ -27,7 +27,6 @@ _DEFAULT_ENABLED = {
     "nvd": False,
     "osv": False,
     "ghsa": False,
-    "alas": False,
     "csaf_vex": False,
 }
 
@@ -91,6 +90,13 @@ def _defaults() -> dict[str, SourceSettings]:
 
 
 def parse_settings(data: Mapping[str, Any]) -> Settings:
+    given_sources = data.get("sources")
+    if isinstance(given_sources, Mapping) and "alas" in given_sources:
+        # Named, not just refused by the schema: an operator who had it on needs to know where its claims went.
+        raise SettingsError(
+            "settings invalid at sources.alas: the alas source was removed; Amazon Linux's claims come from the "
+            "csaf_vex source and its amazon_linux feed (req-vuln-mosaic-csaf-vex-9). Remove sources.alas."
+        )
     try:
         jsonschema.validate(dict(data), load_schema("settings.schema.json"))
     except jsonschema.ValidationError as exc:
@@ -124,8 +130,7 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
 
 
 def _check_csaf(sources: Mapping[str, SourceSettings]) -> None:
-    """Explicit over silent: an enabled CSAF source names its feeds, and it replaces ``alas`` rather than sitting
-    beside it, since two readers of one claim would write it twice (req-vuln-mosaic-csaf-vex-1)."""
+    """Explicit over silent: an enabled CSAF source names its feeds (req-vuln-mosaic-csaf-vex-1)."""
     csaf = sources["csaf_vex"]
     if not csaf.enabled:
         return
@@ -137,8 +142,6 @@ def _check_csaf(sources: Mapping[str, SourceSettings]) -> None:
     urls = [feed.provider_metadata_url for feed in csaf.feeds]
     if len(set(urls)) != len(urls):
         raise SettingsError("settings invalid at sources.csaf_vex.feeds: two feeds read one publisher's metadata")
-    if sources["alas"].enabled:
-        raise SettingsError("settings invalid at sources: csaf_vex replaces alas; enable one of them, not both")
 
 
 def load_settings(home: str | Path | None = None) -> Settings:
