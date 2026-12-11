@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.12.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.11.2...v0.12.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* every refresh run configuration is refused until it declares cvss_source_precedence (run config v2), per Q27a. Operators add an ordered list of "CNA", "CISA-ADP" and "NVD" to each vuln_mosaic:refresh configuration; every source ranked below another must also be in cvss_overwrite_sources.
+
+### Features
+
+* cvss_source_precedence is required ([5a66146](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/5a66146a602ebcb39c68be18c79bccb901b5d10f))
+* keep a CNA's own rating, and configure where the CVSS score comes from ([1bf3600](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/1bf360062c762c7501ae03c0d2394656348dc4a5))
+* keep a CNA's own rating, and configure where the CVSS score comes from ([8bccd54](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8bccd54ec6f82a3b90cbf04e0ac03a2201e9c7df))
+
+
+### Bug Fixes
+
+* a CNA's ratings on two scales are two nodes, not the first one ([a759686](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a759686f723151f9faf62600d55dd652384437b4))
+* the ci record installs compliance_core v0.9.5, the declared dependency ([974cb1b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/974cb1b79f0e3512278cd96dd4b7985037e31278))
+
 ## [0.11.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.11.1...v0.11.2) (2026-12-11)
 
 
