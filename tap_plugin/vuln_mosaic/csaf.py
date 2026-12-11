@@ -264,6 +264,8 @@ def _product_purls(branches: Any, out: dict[str, Any], platforms: set[str]) -> N
             continue
         product = branch.get("product")
         if isinstance(product, dict) and isinstance(product.get("product_id"), str):
+            if product["product_id"] in out:  # a second definition would silently redefine the first (#78)
+                raise IntegrityError(f"product {product['product_id']!r} is defined twice")
             helper = product.get("product_identification_helper")
             out[product["product_id"]] = helper.get("purl") if isinstance(helper, dict) else None
             if branch.get("category") == "product_name":
@@ -361,6 +363,8 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
             raise IntegrityError(f"relationship {pid!r} names no component or platform")
         if platform not in platforms:  # the stream's distro is this id, so it must be a declared platform (round 2)
             raise IntegrityError(f"relationship {pid!r} relates to {platform!r}, not a declared platform")
+        if pid in relations:  # a second relationship would silently remap the product (#78)
+            raise IntegrityError(f"relationship {pid!r} is defined twice")
         relations[pid] = (component, platform)
     status = vuln.get("product_status")
     if not isinstance(status, dict):
