@@ -775,3 +775,22 @@ class TestAbsence:
             out = source.refresh(_ctx(home, clock, opener), store)
             assert DOC_URL not in _urls(opener) and out.counts["unlisted_unconfirmed"] == 1
             assert store.get(f"amazon/{CVE}").state == source.PUBLISHED
+
+    @pytest.mark.parametrize("status", [403, 429])
+    def test_a_refusal_while_checking_stops_the_run_before_the_next_cve(self, home, clock, status) -> None:
+        """The check GET goes through the same refusal path as every other request (review round 1 on #80)."""
+        other_url = VEX_DIR + "2024/cve-2024-6387.json"
+        first = _routes()
+        first[other_url] = (doc("CVE-2024-6387"), {})
+        first[other_url + ".sha512"] = (sha(doc("CVE-2024-6387")), {})
+        ids = ("CVE-2024-6387", CVE)
+        with _store(home) as store:
+            assert source.refresh(_ctx(home, clock, FakeOpener(first), ids=ids), store).counts["published"] == 2
+            second = _routes()
+            second[VEX_DIR + "changes.csv"] = (b"", {})
+            second[other_url] = status
+            opener = FakeOpener(second)
+            out = source.refresh(_ctx(home, clock, opener, ids=ids), store)
+            assert not out.ok and f"HTTP {status}" in out.error
+            assert other_url in _urls(opener) and DOC_URL not in _urls(opener)  # stopped before the next CVE
+            assert {store.get(f"amazon/{c}").state for c in ids} == {source.PUBLISHED}
