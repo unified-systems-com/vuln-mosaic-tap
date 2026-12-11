@@ -229,7 +229,7 @@ class TestTheGridWrite:
         assert out.ratings_current == 1 and len(out.grift_nodes) == 1 and len(out.grift_edges) == 1
         node, edge = out.grift_nodes[0]["node"], out.grift_edges[0]["edge"]
         assert (node["source"], node["source_key"], node["issuer"], node["rating"], node["scale"], node["state"]) == (
-            "vuln_mosaic", f"cna:{ORG}:{CVE}", "examplevendor", "Low", POLICY, "current",
+            "vuln_mosaic", f"cna:{ORG}:{CVE}#{POLICY}", "examplevendor", "Low", POLICY, "current",
         )  # fmt: skip
         assert edge["to_key"] == {"entity_type": ratings.VULNERABILITY_TYPE, "key": {"vuln_id": CVE}}
         assert edge["from_ref"] == out.grift_nodes[0]["entity"]["ref"] and edge["edge_type"] == ratings.RATES
@@ -238,6 +238,24 @@ class TestTheGridWrite:
         settings = {"grid": {"vulnerability_types": ["example__vuln"]}}
         out = _write(Grid([_node(CVE)]), _facts_with({CVE: (FOUND, (CnaRating(ORG, "x", "Low", None),))}), settings)
         assert out.grift_nodes == []
+
+    def test_two_scales_keep_two_ratings_and_one_scale_keeps_its_first_and_says_so(self) -> None:
+        """Codex on PR# 68 - vuln-mosaic-tap: a second rating on another scale was dropped behind the first's key."""
+        other_scale = "https://vendor.example.com/another-policy"
+        both = (CnaRating(ORG, "examplevendor", "Low", POLICY), CnaRating(ORG, "examplevendor", "P3", other_scale))
+        out = _write(Grid([_node(CVE)]), _facts_with({CVE: (FOUND, both)}))
+        assert {(n["node"]["rating"], n["node"]["source_key"]) for n in out.grift_nodes} == {
+            ("Low", f"cna:{ORG}:{CVE}#{POLICY}"),
+            ("P3", f"cna:{ORG}:{CVE}#{other_scale}"),
+        }
+        clash = (CnaRating(ORG, "examplevendor", "Low", POLICY), CnaRating(ORG, "examplevendor", "High", POLICY))
+        out = _write(Grid([_node(CVE)]), _facts_with({CVE: (FOUND, clash)}))
+        assert [n["node"]["rating"] for n in out.grift_nodes] == ["Low"]
+        assert any("more than one rating on scale" in p and "'High' is not" in p for p in out.problems)
+
+    def test_the_key_gives_back_its_cve_whatever_the_scale_holds(self) -> None:
+        for scale in (POLICY, None, "a:b#c"):
+            assert ratings.cve_of(ratings.cna_key(ORG, CVE, scale)) == CVE
 
     def test_a_long_rating_is_written_whole(self) -> None:
         """No assumed vendor length (Q91): compliance_core stores the issuer's words unbounded, so nothing is cut."""
@@ -250,20 +268,20 @@ class TestTheGridWrite:
 @pytest.mark.spec("req-vuln-mosaic-ratings-3")
 class TestWithdrawal:
     def test_a_rating_the_record_no_longer_carries_is_resent_withdrawn(self) -> None:
-        key = f"cna:{ORG}:{CVE}"
+        key = f"cna:{ORG}:{CVE}#{POLICY}"
         out = _write(Grid([_node(CVE)], held=[_held(key)]), _facts_with({CVE: (FOUND, ())}))
         assert out.ratings_withdrawn == 1
         node = out.grift_nodes[0]["node"]
         assert (node["source_key"], node["state"], node["rating"]) == (key, "withdrawn", "Moderate")
 
     def test_a_rating_still_published_is_resent_current_not_withdrawn(self) -> None:
-        key = f"cna:{ORG}:{CVE}"
+        key = f"cna:{ORG}:{CVE}#{POLICY}"
         out = _write(Grid([_node(CVE)], held=[_held(key)]), _facts_with({CVE: (FOUND, (CnaRating(ORG, "examplevendor", "Low", POLICY),))}))
         assert (out.ratings_current, out.ratings_withdrawn) == (1, 0)
 
     def test_an_unread_cve_and_another_producers_key_are_left_alone(self) -> None:
         other = "CVE-2099-0005"
-        held = [_held(f"cna:{ORG}:{other}"), _held(f"alas:{CVE}")]
+        held = [_held(f"cna:{ORG}:{other}#{POLICY}"), _held(f"alas:{CVE}")]
         out = _write(Grid([_node(CVE), _node(other)], held=held), _facts_with({CVE: (FOUND, ())}))  # other: never read
         assert out.grift_nodes == []
 

@@ -37,8 +37,18 @@ class Rating:
     cvss_version: str | None = None
 
 
-def cna_key(org_id: str, cve_id: str) -> str:
-    return f"cna:{org_id}:{cve_id}"
+def cna_key(org_id: str, cve_id: str, scale: str | None) -> str:
+    """``cna:<orgId>:<CVE>#<scale>``: one node per scale, so a CNA rating one CVE on two scales keeps both.
+
+    The scale, not the word, is the discriminator: the word is what changes, and a changed word under the same
+    scale is the same rating re-rated. No scale is the empty scale. A CNA id and a CVE id carry neither ``:``
+    nor ``#``, so ``cve_of`` reads the CVE back whatever the scale holds."""
+    return f"cna:{org_id}:{cve_id}#{scale or ''}"
+
+
+def cve_of(cna_source_key: str) -> str:
+    """The CVE id inside a ``cna_key``."""
+    return cna_source_key.removeprefix("cna:").split(":", 1)[-1].split("#", 1)[0]
 
 
 def envelopes(rating: Rating, ref: str) -> tuple[dict[str, Any], dict[str, Any]]:
