@@ -17,6 +17,9 @@ from tap_plugin.vuln_mosaic.staleness import DatasetFacts
 from tap_plugin.vuln_mosaic.store import RecordStore
 from tap_plugin.vuln_mosaic.wanted import ingest_grid, ingest_spool
 
+#: The order the code applied before cvss_source_precedence was configurable (req-vuln-mosaic-enrich-13).
+LEGACY_ORDER = ("CNA", "CISA-ADP", "NVD")
+
 MAL = "MAL-2023-4242"
 
 
@@ -185,7 +188,7 @@ def test_a_malformed_id_raises_before_any_io(home) -> None:
 @pytest.mark.spec("req-vuln-mosaic-osv-mal-3")
 def test_a_malware_node_gets_the_record_and_cwe_506(home) -> None:
     hold(home, "PyPI", {f"{MAL}.json": mal_record()})
-    values = facts_for(MAL, home).values
+    values = facts_for(MAL, home, precedence=LEGACY_ORDER).values
     assert values["cwes"] == [MALWARE_CWE] == ["CWE-506"]
     assert values["title"].startswith("Malicious code in evil-pkg")
     assert values["record_url"] == f"https://osv.dev/vulnerability/{MAL}"
@@ -196,20 +199,20 @@ def test_a_malware_node_gets_the_record_and_cwe_506(home) -> None:
 @pytest.mark.spec("req-vuln-mosaic-osv-mal-3")
 def test_a_cwe_the_record_carries_is_used_instead_of_ours(home) -> None:
     hold(home, "PyPI", {f"{MAL}.json": mal_record(database_specific={"cwe_ids": ["CWE-912"]})})
-    assert facts_for(MAL, home).values["cwes"] == ["CWE-912"]
+    assert facts_for(MAL, home, precedence=LEGACY_ORDER).values["cwes"] == ["CWE-912"]
 
 
 @pytest.mark.spec("req-vuln-mosaic-osv-mal-3")
 def test_a_withdrawn_or_unheld_advisory_adds_nothing(home) -> None:
-    assert facts_for(MAL, home).values == {}
+    assert facts_for(MAL, home, precedence=LEGACY_ORDER).values == {}
     hold(home, "PyPI", {f"{MAL}.json": mal_record(withdrawn="2023-07-01T00:00:00Z")})
-    assert facts_for(MAL, home).values == {}
+    assert facts_for(MAL, home, precedence=LEGACY_ORDER).values == {}
 
 
 @pytest.mark.spec("req-vuln-mosaic-osv-mal-3")
 def test_a_cwe_list_the_node_already_has_is_not_replaced(home) -> None:
     hold(home, "PyPI", {f"{MAL}.json": mal_record()})
-    facts = facts_for(MAL, home).values
+    facts = facts_for(MAL, home, precedence=LEGACY_ORDER).values
     assert "cwes" in plan_patch({"cwes": None}, facts)
     assert "cwes" not in plan_patch({"cwes": ["CWE-1104"]}, facts)
     assert "cwes" not in plan_patch({"cwes": []}, facts)  # observed-empty is an observation
@@ -231,4 +234,4 @@ def test_a_malformed_member_never_stops_the_search(home, junk) -> None:
     hold(home, "PyPI", {f"{MAL}.json": mal_record()})
     got = get_osv(MAL, home=home)  # must not raise
     assert got.state in (FOUND, WITHDRAWN)
-    facts_for(MAL, home)  # nor may the enrichment's read of it
+    facts_for(MAL, home, precedence=LEGACY_ORDER)  # nor may the enrichment's read of it

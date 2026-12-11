@@ -1,6 +1,8 @@
 """Write the facts the local datasets hold onto vulnerability nodes already on the grid (req-vuln-mosaic-enrich).
 
-Patches only: a node is never created or deleted here. Each patch carries the node's version as it was
+Patches only: a vulnerability node is never created or deleted here. Issuer ratings are different: they are
+nodes of their own (req-vuln-mosaic-ratings), so this module gathers them, and the withdrawals of ratings an
+issuer no longer publishes, as GRIFT objects on the result; the collector lands them in one batch. Each patch carries the node's version as it was
 read (optimistic concurrency), so a node someone else changed in between is left for the next run
 instead of being overwritten. What may be written is decided by ``enrich.plan_patch``; this module reads
 the nodes, calls it, and writes the result in small atomic batches.
@@ -8,12 +10,14 @@ the nodes, calls it, and writes the result in small atomic batches.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-from tap_plugin.vuln_mosaic.enrich import FIELDS, facts_for, plan_patch
+from tap_plugin.vuln_mosaic import ratings as rating_nodes
+from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, facts_for, plan_patch
 from tap_plugin.vuln_mosaic.ids import validate_vuln_id
+from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
 from tap_plugin.vuln_mosaic.settings import Settings
 
@@ -127,17 +131,84 @@ def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., An
         out.problems.append(f"grid write: node {eid}: {text}")
 
 
+_RATING_FIELDS = ("source_key", "issuer", "rating", "scale", "cvss_score", "cvss_vector", "cvss_version")
+
+
+def _rating_query(limit: int) -> str:
+    columns = ", ".join(f"r.data.{name} AS {name}" for name in _RATING_FIELDS)
+    return (
+        f"MATCH (r:{rating_nodes.RATING_TYPE}) WHERE r.data.source = $source AND r.data.state = $state "
+        f"AND r.data.source_key > $after RETURN {columns} ORDER BY source_key ASC LIMIT {limit}"
+    )
+
+
+def held_cna_ratings(execute: Execute) -> dict[str, dict[str, Any]]:
+    """This plugin's current CNA ratings on the grid, by source_key. Raises when the grid cannot be read."""
+    held: dict[str, dict[str, Any]] = {}
+    after = ""
+    while len(held) < MAX_ROWS:
+        rows = execute(_rating_query(PAGE), {"source": rating_nodes.SOURCE, "state": rating_nodes.CURRENT, "after": after}).get("rows") or []
+        for row in rows:
+            key = row.get("source_key") if isinstance(row, dict) else None
+            if isinstance(key, str) and key.startswith("cna:"):
+                held[key] = row
+        last = rows[-1].get("source_key") if rows and isinstance(rows[-1], dict) else None
+        if len(rows) < PAGE or not isinstance(last, str) or last <= after:
+            break
+        after = last
+    return held
+
+
+def _add_rating(rating: rating_nodes.Rating, out: EnrichResult) -> None:
+    node, edge = rating_nodes.envelopes(rating, f"rating{len(out.grift_nodes)}")
+    out.grift_nodes.append(node)
+    out.grift_edges.append(edge)
+    if rating.state == rating_nodes.CURRENT:
+        out.ratings_current += 1
+    else:
+        out.ratings_withdrawn += 1
+
+
+def _cna_ratings(cve_id: str, found: Facts, out: EnrichResult, emitted: set[str]) -> None:
+    for cna in found.ratings or ():
+        rating = rating_nodes.Rating(rating_nodes.cna_key(cna.org_id, cve_id), cve_id, cna.issuer, cna.rating, cna.scale)
+        if rating.source_key in emitted:
+            continue  # one node per key: a CNA publishing two words for one CVE keeps its first
+        emitted.add(rating.source_key)
+        _add_rating(rating, out)
+
+
+def _withdraw(held: dict[str, dict[str, Any]], read: set[str], emitted: set[str], out: EnrichResult) -> None:
+    """Re-send, withdrawn, each held CNA rating whose CVE record was read this run and no longer carries it."""
+    for key, row in sorted(held.items()):
+        cve_id = key.rsplit(":", 1)[-1]
+        if key in emitted or cve_id not in read:
+            continue
+        score = row.get("cvss_score")
+        _add_rating(
+            rating_nodes.Rating(
+                key, cve_id, str(row.get("issuer") or ""), str(row.get("rating") or ""), row.get("scale"),
+                state=rating_nodes.WITHDRAWN,
+                cvss_score=float(score) if isinstance(score, int | float | str) and str(score).strip() else None,
+                cvss_vector=row.get("cvss_vector"), cvss_version=row.get("cvss_version"),
+            ),
+            out,
+        )
+
+
 def enrich_grid(
     settings: Settings,
     home: Path,
     *,
     execute: Execute | None = None,
     batch: Callable[..., Any] | None = None,
-    facts: Callable[[str, Path | None], Any] = facts_for,
+    facts: Callable[..., Facts] = facts_for,
     overwrite_sources: Collection[str],
+    precedence: Sequence[str],
 ) -> EnrichResult:
     """Fill unobserved facts on existing vulnerability nodes, and replace a CVSS group whose source is one of
-    ``overwrite_sources`` (the run configuration's, required: empty is fill-only); return what happened."""
+    ``overwrite_sources`` (the run configuration's, required: empty is fill-only), choosing ours by ``precedence``
+    (required); gather the CNA ratings of the CVEs read, and the withdrawals, for the collector to land."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute
     if batch is None:
@@ -147,14 +218,21 @@ def enrich_grid(
     attempt_cap = budget * 5  # nodes the grid keeps refusing must not make a run try the whole grid
     attempted = 0
     chunk: list[tuple[str, int, dict[str, Any]]] = []
+    emitted: set[str] = set()
+    read: set[str] = set()  # CVEs whose record was read this run (found or rejected): their withdrawals are known
     for node in iter_nodes(settings, execute, out):
         try:
             validate_vuln_id(node["vuln_id"])
         except ValueError:
             continue  # reported once by the id read; nothing is looked up for it
+        found = facts(node["vuln_id"], home, precedence=precedence)
+        # compliance_core is a declared dependency (>= 0.9.5), so the rating type is always installed.
+        if node["type"] == rating_nodes.VULNERABILITY_TYPE and found.record_state in (FOUND, REJECTED):
+            read.add(node["vuln_id"])
+            _cna_ratings(node["vuln_id"], found, out, emitted)
         patch = plan_patch(
             {name: node.get(name) for name in FIELDS},
-            facts(node["vuln_id"], home).values,
+            found.values,
             overwrite_sources=overwrite_sources,
         )
         if not patch:
@@ -177,4 +255,9 @@ def enrich_grid(
             break
     if chunk:
         _write(chunk, batch, out)
+    if read:
+        try:
+            _withdraw(held_cna_ratings(execute), read, emitted, out)
+        except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
+            out.problems.append(f"ratings: the held ratings could not be read, none was withdrawn: {type(exc).__name__}: {str(exc)[:160]}")
     return out

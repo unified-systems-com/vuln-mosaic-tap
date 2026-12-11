@@ -6,11 +6,12 @@ name = "TAP Vuln Mosaic"
 description = "Local copies of public vulnerability data — CVE records, CISA KEV, EPSS, NVD and OSV — kept as files and SQLite stores so a running instance makes no lookups at use time. Collects only; it never scans, matches or writes findings."
 
 # No other plugin is imported (req-vuln-mosaic-wanted-4): consumers write a plain file or the
-# collector reads vulnerability ids off the grid, and a read function serves them. The one
-# vocabulary reference is an entity-type slug held as a setting string (grid.vulnerability_types,
-# default compliance_core__compliance_vulnerability, req-vuln-mosaic-wanted-7); a type that is not
-# installed is named in the run record and skipped, so this is not a dependency.
-depends_on = []
+# collector reads vulnerability ids off the grid, and a read function serves them. The vulnerability
+# types it reads are a setting (grid.vulnerability_types, default compliance_core__compliance_vulnerability,
+# req-vuln-mosaic-wanted-7); a configured type that is not installed is named in the run record and skipped.
+depends_on = [
+  { slug = "compliance_core", min_version = "0.9.5", note = "req-vuln-mosaic-ratings: the refresh writes compliance_core__compliance_vulnerability_rating nodes and their RATES_COMPLIANCE_VULNERABILITY__compliance_core edges, by slug through GRIFT, never imported; no pyproject dependency. 0.9.5 is the first release with the rating node (compliance-core-tap#133). Declared rather than skipped when absent, so a grid on an older compliance_core fails loudly instead of silently getting no ratings (atc2, 2026-12-10; explicit over silent, Q85c)." },
+]
 
 # The plugin's working directory, owned and provisioned by core (tap's spec-tap-plugin-data-directory.md;
 # req-vuln-mosaic-data-home). The plugin asks tap_plugins.data_dir("vuln_mosaic") for the path and keeps no
