@@ -110,6 +110,29 @@ def _immediate(root: Path, cve_id: str) -> LookupResult | str:
 
 
 # ---------------------------------------------------------------------------------------------
+# NVD API 2.0 objects (req-vuln-mosaic-nvd; read back by req-vuln-mosaic-enrich-12)
+# ---------------------------------------------------------------------------------------------
+
+NVD_REJECTED = "Rejected"  # NVD's vulnStatus for a rejected CVE, stored as the row's state (integrity-5)
+
+
+def get_nvd(cve_id: str, *, home: Path | None = None) -> LookupResult:
+    """Return found, rejected or not-fetched from the held NVD store. A pure read: nothing is queued or fetched.
+
+    The NVD source fetches only ids already wanted, so a miss here is the source being off or not yet run.
+    Raises ``ValueError`` for a malformed id before any I/O."""
+    validate_cve_id(cve_id)
+    root = resolve_home(home)
+    stored, facts = fetch_record(root, "nvd", cve_id)
+    dataset = _info(facts, _max_age(root, "nvd"))
+    if stored is None:
+        return LookupResult(NOT_FETCHED, None, dataset, "not held")
+    if stored.state == NVD_REJECTED:
+        return LookupResult(REJECTED, None, dataset)
+    return LookupResult(FOUND, json.loads(stored.raw), dataset)
+
+
+# ---------------------------------------------------------------------------------------------
 # GitHub Security Advisories (req-vuln-mosaic-ghsa)
 # ---------------------------------------------------------------------------------------------
 

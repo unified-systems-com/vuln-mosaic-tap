@@ -13,6 +13,8 @@ The rules, in one place:
   configuration's ``cvss_overwrite_sources`` is replaced by ours whenever ours differs. Ours is the
   record's primary metric, whatever its version, and only a whole one (with its vector), as for a fill.
   With no whole metric of ours the held group stays: our missing fact is no evidence against theirs.
+- Where the CVE record gives no whole CVSS metric, NVD's own (Primary) metric from the held NVD store is ours,
+  with source ``NVD``; a record NVD or cvelistV5 rejected adds none (``req-vuln-mosaic-enrich-12``).
 - KEV and EPSS change daily, so each is a group that is rewritten only when the local dataset is newer
   than the one the node's values came from, never because the values merely differ.
 - A KEV or EPSS dataset past its staleness limit, or never checked, adds nothing: "not listed" read from an
@@ -34,14 +36,16 @@ from tap_plugin.vuln_mosaic.lookup import (
     FOUND,
     LISTED,
     NOT_LISTED,
+    REJECTED,
     SCORED,
     get_cve,
     get_epss,
     get_ghsa,
     get_kev,
+    get_nvd,
     get_osv,
 )
-from tap_plugin.vuln_mosaic.records import CvssMetric, extract_record
+from tap_plugin.vuln_mosaic.records import CvssMetric, extract_record, nvd_primary_cvss
 
 # Every node field this module may write. A node is read for exactly these.
 FIELDS = (
@@ -99,10 +103,11 @@ def _score(metric: CvssMetric | None, source: str) -> dict[str, Any]:
     return out
 
 
-def _cve_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
+def _cve_facts(cve_id: str, home: Path | None, facts: Facts) -> str:
+    """The held record's facts; returns the lookup state, so a rejected record also silences NVD."""
     result = get_cve(cve_id, home=home, queue=False)
     if result.state != FOUND or result.record is None:
-        return
+        return result.state
     parsed = extract_record(result.record)
     title, description = _cna_text(result.record)
     values: dict[str, Any] = {"title": title, "description": description}
@@ -121,6 +126,27 @@ def _cve_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
         values["ssvc_technical_impact"] = parsed.ssvc.technical_impact
         values["ssvc_assessed_at"] = parsed.ssvc.timestamp
     facts.values.update({k: v for k, v in values.items() if v is not None})
+    return result.state
+
+
+NVD_SOURCE = "NVD"  # the cvss_source an NVD Primary metric is written with
+
+
+def _nvd_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
+    """NVD's own CVSS metric, only where the CVE record gave no whole one (`req-vuln-mosaic-enrich-12`).
+
+    A partial group from the record (a score with no vector) is replaced whole, never mixed with NVD's."""
+    if all(facts.values.get(name) is not None for name in CVSS_GROUP):
+        return
+    result = get_nvd(cve_id, home=home)
+    if result.state != FOUND or result.record is None:
+        return  # not held, or rejected by NVD
+    ours = _score(nvd_primary_cvss(result.record), NVD_SOURCE)
+    if "cvss_vector" not in ours:
+        return  # NVD's metric is not whole either: what the record gave stays as it was
+    for name in CVSS_GROUP:
+        facts.values.pop(name, None)
+    facts.values.update(ours)
 
 
 def _kev_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
@@ -191,7 +217,8 @@ def facts_for(vuln_id: str, home: Path | None = None) -> Facts:
     """Everything the local datasets hold about ``vuln_id`` that a node could carry. Reads, never writes."""
     facts = Facts()
     if CVE_ID_RE.fullmatch(vuln_id):
-        _cve_facts(vuln_id, home, facts)
+        if _cve_facts(vuln_id, home, facts) != REJECTED:
+            _nvd_facts(vuln_id, home, facts)
         _kev_facts(vuln_id, home, facts)
         _epss_facts(vuln_id, home, facts)
     elif GHSA_ID_RE.fullmatch(vuln_id):

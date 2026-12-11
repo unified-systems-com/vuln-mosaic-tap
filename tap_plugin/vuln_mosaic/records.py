@@ -284,3 +284,31 @@ def extract_record(record: dict[str, Any]) -> ParsedRecord:
             tuple(_affected_product(a) for a in affected if isinstance(a, dict)) if isinstance(affected, list) else None
         ),
     )
+
+
+# NVD API 2.0 metric lists, newest first, as for a CVE record's container (req-vuln-mosaic-enrich-12).
+_NVD_CVSS_KEYS = (("cvssMetricV40", "4.0"), ("cvssMetricV31", "3.1"), ("cvssMetricV30", "3.0"), ("cvssMetricV2", "2.0"))
+NVD_PRIMARY = "Primary"  # NVD's own analysis; "Secondary" entries are other scorers' metrics NVD republishes
+
+
+def nvd_primary_cvss(item: dict[str, Any]) -> CvssMetric | None:
+    """NVD's own (``type`` Primary) CVSS metric from an NVD API 2.0 vulnerability object, newest version first.
+
+    ``None`` when NVD has not scored it. The field names are *documented* (NVD API 2.0), not yet observed."""
+    metrics = _as_dict(_as_dict(item.get("cve")).get("metrics"))
+    for key, version in _NVD_CVSS_KEYS:
+        entries = metrics.get(key)
+        for entry in entries if isinstance(entries, list) else ():
+            if not isinstance(entry, dict) or entry.get("type") != NVD_PRIMARY:
+                continue
+            data = _as_dict(entry.get("cvssData"))
+            score = data.get("baseScore")
+            return CvssMetric(
+                container="nvd",
+                version=str(data.get("version") or version),
+                base_score=score if isinstance(score, int | float) and not isinstance(score, bool) else None,
+                severity=_text(data.get("baseSeverity") or entry.get("baseSeverity")),
+                vector=_text(data.get("vectorString")),
+                primary=True,
+            )
+    return None
