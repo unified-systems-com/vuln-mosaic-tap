@@ -200,7 +200,9 @@ def plan(
     for row in current:
         key = row.get("source_key")
         cve = _cve_of(key)
-        if cve is None or cve not in seen_cves or key in stated:
+        # Withdrawn only for a CVE both read whole AND returned by this run's vulnerability read: a partial grid
+        # read leaves out CVEs whose statements were then never planned, and not planned is not taken back.
+        if cve is None or cve not in seen_cves or cve not in held or key in stated:
             continue
         fields = {name: row.get(name) for name in STATEMENT_FIELDS}
         fields["state"] = WITHDRAWN
@@ -376,7 +378,7 @@ def add_ratings(
     seen = set(observed)
     for key, row in sorted(current.items()):
         cve_id = key[len(RATING_PREFIX) :]
-        if key in emitted or cve_id not in seen:
+        if key in emitted or cve_id not in seen or cve_id not in held:  # as for statements: never on a partial read
             continue
         score = row.get("cvss_score")
         add(

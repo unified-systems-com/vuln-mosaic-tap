@@ -345,6 +345,13 @@ class TestPlan:
         after = vex.plan([], [], current, [CVE])
         assert after.withdrawn == 0 and after.envelopes == []
 
+    def test_a_cve_the_vulnerability_read_left_out_is_never_withdrawn(self) -> None:
+        """A partial grid read returns some ids; a stored CVE it left out keeps its statements (review round 1)."""
+        before = vex.plan([parse_record(record(), CVE)], [CVE], [], [CVE])
+        current = [s["node"] for s in _nodes(before, vex.STATEMENT_TYPE)]
+        after = vex.plan([parse_record(record(), CVE)], [CVE], current, [OTHER])  # the read returned OTHER only
+        assert after.withdrawn == 0 and after.envelopes == []
+
     def test_other_producers_and_other_keys_are_never_withdrawn(self) -> None:
         foreign = dict.fromkeys(vex.STATEMENT_FIELDS) | {
             "source": "vuln_mosaic",
@@ -425,6 +432,12 @@ class TestRatings:
         (node,) = [n["node"] for n in _nodes(out, ratings.RATING_TYPE)]
         assert out.ratings_withdrawn == 1 and node["state"] == "withdrawn"
         assert (node["rating"], node["cvss_score"], node["cvss_vector"]) == ("Medium", 4.7, "v")
+
+    def test_a_held_rating_is_not_withdrawn_when_the_vulnerability_read_left_its_cve_out(self) -> None:
+        held = {f"alas:{CVE}": {"source_key": f"alas:{CVE}", "rating": "Medium"}}
+        out = vex.Plan()
+        vex.add_ratings(out, [], [CVE], held, [OTHER])
+        assert out.envelopes == [] and out.ratings_withdrawn == 0
 
     def test_a_cve_not_read_keeps_its_rating_and_none_for_unheld_cves(self) -> None:
         held = {f"alas:{CVE}": {"source_key": f"alas:{CVE}", "rating": "Medium"}}
@@ -546,9 +559,15 @@ def test_the_plan_lands_on_a_real_grid_and_a_status_change_withdraws() -> None:
             row[name] = row[name].isoformat() if row[name] is not None else None
     rows = json.loads(record())["affected_packages"]
     rows[1]["status"] = "Fixed"
+    rows.append(
+        {"name": "examplenew", "platform": "amzn2023", "advisories": [], "status": "UnderReview", "opt_in_repo": None}
+    )
     second = vex.plan([parse_record(record(rows=rows), CVE)], [CVE], current, [CVE])
     land(second)
     assert statement.objects.live().get(pk=na.pk).state == "withdrawn"
     fixed_now = statement.objects.live().filter(state="current", status="fixed")
     assert fixed_now.count() == 2  # the earlier Fixed row and the changed one
-    assert statement.objects.live().filter(state="current").count() == 4
+    # an Amazon word with no OpenVEX equivalent lands as written: the statement's status is open
+    # (req-compliance-core-vex-statement-3), so one new word never refuses the shared batch (review round 1)
+    assert statement.objects.live().get(status="UnderReview").state == "current"
+    assert statement.objects.live().filter(state="current").count() == 5
