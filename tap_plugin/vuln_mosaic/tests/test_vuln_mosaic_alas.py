@@ -196,6 +196,24 @@ class TestParse:
         with pytest.raises(IntegrityError):
             parse_record(raw, CVE)
 
+    @pytest.mark.spec("req-vuln-mosaic-alas-5")
+    @pytest.mark.parametrize(
+        "bad_row",
+        [
+            "not an object",
+            {"name": "p", "platform": "amzn2023", "advisories": [], "opt_in_repo": None},  # no status
+            {"name": "p", "platform": "", "advisories": [], "status": "Fixed", "opt_in_repo": None},
+            {"platform": "amzn2023", "advisories": [], "status": "Fixed", "opt_in_repo": None},  # no name
+            {"name": "p", "platform": "amzn2023", "advisories": [{"url": "x"}], "status": "Fixed", "opt_in_repo": None},
+            {"name": "p", "platform": "amzn2023", "advisories": [], "status": "Fixed", "opt_in_repo": 5},
+        ],
+    )
+    def test_one_malformed_row_refuses_the_whole_record(self, bad_row) -> None:
+        """Skipping a bad row would read as Amazon withdrawing that claim (review round 2): refuse it whole."""
+        rows = json.loads(record())["affected_packages"] + [bad_row]
+        with pytest.raises(IntegrityError):
+            parse_record(record(rows=rows), CVE)
+
 
 # -- the source -----------------------------------------------------------------------------------
 
@@ -251,6 +269,16 @@ class TestSource:
         with _store(home) as store:
             out = alas_source.refresh(_ctx(home, clock, opener), store)
             assert store.get(CVE) is None and store.quarantined()
+        assert not out.ok and out.counts["quarantined"] == 1
+
+    @pytest.mark.spec("req-vuln-mosaic-alas-5")
+    def test_a_record_with_a_malformed_row_is_quarantined_and_the_held_one_kept(self, home, clock) -> None:
+        rows = json.loads(record())["affected_packages"] + [{"name": "p", "platform": "amzn2023", "advisories": []}]
+        with _store(home) as store:
+            alas_source.refresh(_ctx(home, clock, FakeOpener({URL: (record(), {})})), store)
+            later = lambda: clock() + timedelta(days=4)  # noqa: E731
+            out = alas_source.refresh(_ctx(home, later, FakeOpener({URL: (record(rows=rows), {})})), store)
+            assert store.get(CVE).raw == record() and store.quarantined()
         assert not out.ok and out.counts["quarantined"] == 1
 
     def test_a_server_error_fails_the_source_and_keeps_the_held_record(self, home, clock) -> None:

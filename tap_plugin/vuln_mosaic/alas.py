@@ -102,6 +102,17 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _score(value: Any) -> float | None:
+    """A CVSS base score, which Amazon serves as a string ("6.5"); anything that is not 0..10 is None."""
+    if isinstance(value, bool) or not isinstance(value, str | int | float):
+        return None
+    try:
+        score = float(value)
+    except ValueError:
+        return None
+    return score if 0.0 <= score <= 10.0 else None
+
+
 def _cvss(scores: Any) -> tuple[float | None, str | None, str | None]:
     """Amazon's own CVSS group, newest CVSS version first; NVD's copy is ignored."""
     best: tuple[float | None, str | None, str | None] = (None, None, None)
@@ -109,11 +120,8 @@ def _cvss(scores: Any) -> tuple[float | None, str | None, str | None]:
         if not isinstance(entry, dict) or entry.get("source") != AMAZON_SCORE_SOURCE:
             continue
         vector = _text(entry.get("vector"))
-        try:
-            score = float(entry["score"])
-        except KeyError, TypeError, ValueError:
-            continue
-        if not 0.0 <= score <= 10.0 or vector is None:
+        score = _score(entry.get("score"))
+        if score is None or vector is None:
             continue
         version = vector.split("/", 1)[0].removeprefix("CVSS:") if vector.startswith("CVSS:") else None
         if best[2] is None or (version or "") > (best[2] or ""):
@@ -135,21 +143,32 @@ def check_alas_record(raw: bytes, expected_id: str) -> dict[str, Any]:
         raise IntegrityError(f"record names {record.get('cve_id')!r}, not {expected_id}")
     if not isinstance(record.get("affected_packages"), list):
         raise IntegrityError("record has no affected_packages list")
+    # Every row must be whole: a row skipped while the record is stored would read as Amazon withdrawing that
+    # claim, so one malformed row quarantines the whole record and the held one stays (review round 2).
+    for i, row in enumerate(record["affected_packages"]):
+        if not isinstance(row, dict):
+            raise IntegrityError(f"affected_packages[{i}] is not an object")
+        for name in ("platform", "name", "status"):
+            if _text(row.get(name)) is None:
+                raise IntegrityError(f"affected_packages[{i}] has no {name}")
+        if row.get("opt_in_repo") is not None and _text(row.get("opt_in_repo")) is None:
+            raise IntegrityError(f"affected_packages[{i}] has an opt_in_repo that is not a name")
+        advisories = row.get("advisories")
+        if advisories is not None and not (
+            isinstance(advisories, list) and all(isinstance(a, dict) and _text(a.get("id")) for a in advisories)
+        ):
+            raise IntegrityError(f"affected_packages[{i}] has advisories without ids")
     return record
 
 
 def parse_record(raw: bytes, expected_id: str) -> AlasRecord:
-    """Statements and rating from one stored record. A row missing its platform, package or status is skipped."""
+    """Statements and rating from one stored record; a record with any malformed row is refused whole."""
     validate_cve_id(expected_id)
     record = check_alas_record(raw, expected_id)
     statements: dict[str, Statement] = {}
     for row in record["affected_packages"]:
-        if not isinstance(row, dict):
-            continue
-        platform, package, word = _text(row.get("platform")), _text(row.get("name")), _text(row.get("status"))
-        if platform is None or package is None or word is None:
-            continue
-        advisories = [a for a in row.get("advisories") or [] if isinstance(a, dict) and _text(a.get("id"))]
+        platform, package, word = str(row["platform"]), str(row["name"]), str(row["status"])
+        advisories = list(row.get("advisories") or [])
         dates = sorted(d for a in advisories if (d := _text(a.get("release_date"))))
         statement = Statement(
             cve_id=expected_id,
