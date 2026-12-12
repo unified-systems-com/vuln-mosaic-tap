@@ -118,11 +118,15 @@ class RunCache:
         held; ``new_page=False`` adds to them (one id asked for outside its page)."""
         import gzip
 
-        wanted = set(ids) - self._epss_asked
+        asked = set(ids)
+        if new_page:
+            # The last page's scores are done with: kept only for the ids this page asks again (one id under two
+            # vulnerability types can straddle pages), dropped otherwise, never held for the whole run.
+            self._epss = {i: v for i, v in self._epss.items() if i in asked}
+            self._epss_asked &= asked
+        wanted = asked - self._epss_asked
         if not wanted or self._epss_held is False:
             return
-        if new_page:  # the last page's scores are done with: dropped rather than kept for the whole run
-            self._epss, self._epss_asked = {}, set()
         self.reads["epss"] += 1
         try:
             handle = files.open_current(self.root, "epss", EPSS_ARTIFACT)

@@ -645,3 +645,15 @@ def test_an_id_asked_outside_its_page_does_not_drop_the_page(home) -> None:
         cache.prime_epss([LOG4SHELL])
         cache.epss("CVE-2026-00009")  # not on the page: read alone, added
         assert LOG4SHELL in cache._epss and cache.reads["epss"] == 2
+
+
+def test_an_id_on_two_pages_costs_no_extra_pass(home) -> None:
+    """Review round 2 (#93): an id that straddles a page boundary keeps its score; no extra pass for it."""
+    from tap_plugin.vuln_mosaic.lookup import SCORED, run_cache
+
+    seed(home)
+    with run_cache(home) as cache:
+        cache.prime_epss([LOG4SHELL])
+        cache.prime_epss([LOG4SHELL, "CVE-2026-00001"])
+        assert cache.epss(LOG4SHELL).state == SCORED and cache.reads["epss"] == 2
+        assert set(cache._epss) == {LOG4SHELL}
