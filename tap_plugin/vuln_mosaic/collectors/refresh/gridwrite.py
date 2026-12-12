@@ -17,7 +17,7 @@ from typing import Any
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
 from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, facts_for, plan_patch
 from tap_plugin.vuln_mosaic.ids import validate_vuln_id
-from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED
+from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED, run_cache
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
 from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, Progress
 from tap_plugin.vuln_mosaic.settings import Settings
@@ -268,45 +268,52 @@ def enrich_grid(
     chunk: list[tuple[str, int, dict[str, Any]]] = []
     emitted: set[str] = set()
     read: set[str] = set()  # CVEs whose record was read this run (found or rejected): their withdrawals are known
-    for node in iter_nodes(settings, execute, out, progress):
-        try:
-            validate_vuln_id(node["vuln_id"])
-        except ValueError:
-            continue  # reported once by the id read; nothing is looked up for it
-        found = facts(node["vuln_id"], home, precedence=precedence)
-        # compliance_core is a declared dependency (>= 0.9.5), so the rating type is always installed.
-        if node["type"] == rating_nodes.VULNERABILITY_TYPE and found.record_state in (FOUND, REJECTED):
-            read.add(node["vuln_id"])
-            _cna_ratings(node["vuln_id"], found, out, emitted, progress)
-        patch = plan_patch(
-            {name: node.get(name) for name in FIELDS},
-            found.values,
-            overwrite_sources=overwrite_sources,
-        )
-        if not patch:
-            out.unchanged += 1
-            progress.set("nodes_unchanged", out.unchanged)
-            continue
-        if out.lists_deferred and patch.keys() <= LIST_FIELDS:
-            out.lists_deferred += 1  # only a list fact, and this grid has refused lists this run: not an attempt
-            continue
-        version = node.get("ver")
-        if not isinstance(version, int):
-            out.failed += 1
-            continue
-        chunk.append((node["eid"], version, patch))
-        attempted += 1
-        if len(chunk) >= CHUNK or out.patched + len(chunk) >= budget:
-            _write(chunk, batch, out, progress)
-            chunk = []
-        if out.patched >= budget or attempted >= attempt_cap:
-            out.stopped_early = True
-            progress.warn(
-                _SITE_BUDGET_REACHED, "GRID_WRITE_STOPPED_EARLY",
-                f"grid write: stopped at {out.patched} patched of {attempted} attempted (max_nodes_per_run {budget}); "
-                "the rest wait for the next run",
-            )
-            break
+    # The settings, KEV and EPSS are read once for the run, not once per node (VM-8): EPSS for each page of nodes,
+    # in one pass of the scores file, so memory stays bounded by the page as the node read is.
+    with run_cache(home) as cache:
+        for page in _pages(iter_nodes(settings, execute, out, progress), PAGE):
+            cache.prime_epss(row["vuln_id"] for row in page)
+            for node in page:
+                try:
+                    validate_vuln_id(node["vuln_id"])
+                except ValueError:
+                    continue  # reported once by the id read; nothing is looked up for it
+                found = facts(node["vuln_id"], home, precedence=precedence)
+                # compliance_core is a declared dependency (>= 0.9.5), so the rating type is always installed.
+                if node["type"] == rating_nodes.VULNERABILITY_TYPE and found.record_state in (FOUND, REJECTED):
+                    read.add(node["vuln_id"])
+                    _cna_ratings(node["vuln_id"], found, out, emitted, progress)
+                patch = plan_patch(
+                    {name: node.get(name) for name in FIELDS},
+                    found.values,
+                    overwrite_sources=overwrite_sources,
+                )
+                if not patch:
+                    out.unchanged += 1
+                    progress.set("nodes_unchanged", out.unchanged)
+                    continue
+                if out.lists_deferred and patch.keys() <= LIST_FIELDS:
+                    out.lists_deferred += 1  # only a list fact, and this grid has refused lists this run: not an attempt
+                    continue
+                version = node.get("ver")
+                if not isinstance(version, int):
+                    out.failed += 1
+                    continue
+                chunk.append((node["eid"], version, patch))
+                attempted += 1
+                if len(chunk) >= CHUNK or out.patched + len(chunk) >= budget:
+                    _write(chunk, batch, out, progress)
+                    chunk = []
+                if out.patched >= budget or attempted >= attempt_cap:
+                    out.stopped_early = True
+                    progress.warn(
+                        _SITE_BUDGET_REACHED, "GRID_WRITE_STOPPED_EARLY",
+                        f"grid write: stopped at {out.patched} patched of {attempted} attempted (max_nodes_per_run {budget}); "
+                        "the rest wait for the next run",
+                    )
+                    break
+            if out.stopped_early:
+                break
     if chunk:
         _write(chunk, batch, out, progress)
     if read:
@@ -329,6 +336,17 @@ def enrich_grid(
     _retire_alas(execute, out, progress)
     _add_csaf_vex(settings, home, execute, out, progress)
     return out
+
+
+def _pages(rows: Iterator[dict[str, Any]], size: int) -> Iterator[list[dict[str, Any]]]:
+    page: list[dict[str, Any]] = []
+    for row in rows:
+        page.append(row)
+        if len(page) >= size:
+            yield page
+            page = []
+    if page:
+        yield page
 
 
 def _retire_alas(execute: Execute, out: EnrichResult, progress: Progress) -> None:
