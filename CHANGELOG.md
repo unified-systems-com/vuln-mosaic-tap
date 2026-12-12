@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.13.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.13.1...v0.13.2) (2026-12-12)
+
+
+### Features
+
+* report what a refresh is doing while it runs (in-flight progress) ([db2b117](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/db2b117ebd3d1138a6da8448709f234b216e4e7b))
+* report what a refresh is doing while it runs (in-flight progress) ([7079a1a](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/7079a1aa2c2f3b0b54434caf83a4a8786dca2f27))
+
+
+### Bug Fixes
+
+* hold only the current page's EPSS scores; renumber the ACID (review round 1) ([d17faea](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/d17faeab1b57cf20b6796e5a1caed02a39f2047d))
+* keep a score for an id that straddles a page boundary (review round 2) ([8a5e8d5](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8a5e8d5e567894481fe88b7b58f845a423d141be))
+* read EPSS, KEV and the settings once per enrich run, not once per node (VM-8) ([124700e](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/124700ee469402ec5a088dfa5391fc85624ec1ff))
+* read EPSS, KEV and the settings once per enrich run, not once per node (VM-8) ([04f4ef3](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/04f4ef3d0a3b0d1f9ff9499a05269c1901555e75))
+* redact the log copy, count failed reads, and clear a Bandit false positive (review round 1) ([a1102b9](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a1102b975d164518de8a551d32c223d7359414dc))
+
+
+### Documentation
+
+* **spec:** an absence recheck deferred by max_age_days is counted, not warned (review round 2) ([fe98292](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/fe9829274d97b36c45dd1bb448dd88a349177402))
+
 ## [0.13.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.13.0...v0.13.1) (2026-12-12)
 
 
