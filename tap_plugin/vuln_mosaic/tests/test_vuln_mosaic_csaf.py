@@ -1144,9 +1144,15 @@ class TestConcurrentFetch:
 
     def test_a_refusal_stops_the_source_and_nothing_after_it_is_applied(self, home, clock) -> None:
         refused = VEX_DIR + _ppath(PARALLEL[2])
-        out, held, _, _ = _run_at(home, clock, _parallel_routes(**{refused: 429}), 4)
+        out, held, report, opener = _run_at(home, clock, _parallel_routes(**{refused: 429}), 4)
         assert not out.ok and "HTTP 429" in out.error
         assert [c for c in PARALLEL if held[c] is not None] == list(PARALLEL[:2]), "the ones before it, in CVE order, only"
+        # Review round 1 (#96): no document is started once Amazon has refused; the ones already in flight finish and
+        # are counted with every other request, so the count is what was actually sent.
+        requested = [url for url, _ in opener.requests]
+        assert VEX_DIR + _ppath(PARALLEL[4]) not in requested, "the fifth document was started after the 429"
+        documents = [u for u in requested if u not in (METADATA_URL, VEX_DIR + "changes.csv")]  # those two: the feed's fetcher
+        assert report.progress()["counts"]["csaf_vex.http.requests"] == len(documents)
 
     def test_an_undeclared_width_is_refused_naming_the_key_and_nothing_is_fetched(self, home, clock) -> None:
         opener = FakeOpener(_parallel_routes())

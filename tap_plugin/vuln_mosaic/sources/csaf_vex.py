@@ -25,6 +25,7 @@ withdrawal. The OpenPGP signature is not checked yet (Q33c, vuln-mosaic-tap#75).
 
 from __future__ import annotations
 
+import threading
 import time
 from collections import deque
 from collections.abc import Iterator
@@ -224,8 +225,7 @@ def _refresh_feed(
             _bump(ctx, counts, "unchanged")
             continue
         planned.append((cve_id, key, change))
-    for (cve_id, key, change), got in zip(planned, _fetch_documents(ctx, feed, [c.path for _, _, c in planned]), strict=True):
-        _account(progress, got)
+    for (cve_id, key, change), got in zip(planned, _fetch_documents(ctx, feed, [c.path for _, _, c in planned]), strict=False):
         if isinstance(got.error, Refused):
             raise got.error  # 403/429: the source stops for the run, as before; nothing after it is applied
         if got.error is not None:  # listed but not served: a failure, never an absence
@@ -279,9 +279,9 @@ class _Fetched:
     ms: int = 0
 
 
-def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str) -> _Fetched:
+def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str, refused: threading.Event) -> _Fetched:
     """A worker's fetch of one document and its .sha512. Network only: the store, the report and the progress are
-    touched on the run's own thread, from the result."""
+    touched on the run's own thread, from the result. A 403/429 sets ``refused``, so no new document is started."""
     fetcher = ctx.fetcher_factory(feed.hosts)
     try:
         fetcher.progress = None  # counted on the run's thread by _account, never from a worker
@@ -294,7 +294,10 @@ def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str) -> _Fetched:
         out.raw = _get(fetcher, url)
         out.requests += 1
         out.digest = _get(fetcher, url + ".sha512", SHA512_BYTES)
-    except (FetchError, Refused) as exc:
+    except Refused as exc:
+        refused.set()
+        out.error, out.failed = exc, 1
+    except FetchError as exc:
         out.error, out.failed = exc, 1
     out.received = len(out.raw) + len(out.digest)
     out.ms = max(0, int((time.monotonic() - started) * 1000))
@@ -303,7 +306,11 @@ def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str) -> _Fetched:
 
 def _fetch_documents(ctx: RunContext, feed: CsafFeed, paths: list[str]) -> Iterator[_Fetched]:
     """Each path's fetch, yielded in the order given, with up to ``csaf_max_concurrent_requests`` in flight: a sliding
-    window, so a new fetch starts as each result is taken, and nothing beyond the window is held."""
+    window, so a new fetch starts as each result is taken, and nothing beyond the window is held.
+
+    Once any worker is refused (403/429), no further document is started: the documents already in flight finish (a
+    request cannot be recalled) and are counted, but are not yielded past the refusal. Every request made is counted
+    here, on the run's own thread, whether or not its result is used (review round 1 on #96)."""
     width = ctx.csaf_max_concurrent_requests
     if width is None or width < 1:
         raise ConcurrencyUndeclared(
@@ -312,21 +319,29 @@ def _fetch_documents(ctx: RunContext, feed: CsafFeed, paths: list[str]) -> Itera
     if not paths:
         return
     pool = ThreadPoolExecutor(max_workers=width, thread_name_prefix="csaf-vex-fetch")
+    refused = threading.Event()
     window: deque[Future[_Fetched]] = deque()
     pending = iter(paths)
     try:
         for path in pending:
-            window.append(pool.submit(_fetch_one, ctx, feed, path))
+            window.append(pool.submit(_fetch_one, ctx, feed, path, refused))
             if len(window) >= width:
                 break
         while window:
             got = window.popleft().result()
-            nxt = next(pending, None)
-            if nxt is not None:
-                window.append(pool.submit(_fetch_one, ctx, feed, nxt))
+            _account(ctx.progress, got)
+            if not refused.is_set():
+                nxt = next(pending, None)
+                if nxt is not None:
+                    window.append(pool.submit(_fetch_one, ctx, feed, nxt, refused))
             yield got
+            if isinstance(got.error, Refused):
+                return
     finally:
-        pool.shutdown(wait=True, cancel_futures=True)
+        for future in window:  # in flight when the run stopped: finished, counted, never applied
+            if not future.cancel():
+                _account(ctx.progress, future.result())
+        pool.shutdown(wait=True)
 
 
 def _account(progress: Any, got: _Fetched) -> None:
