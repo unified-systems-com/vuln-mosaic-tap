@@ -971,3 +971,83 @@ def test_a_relationship_reusing_a_product_id_is_refused() -> None:
 
     with pytest.raises(IntegrityError, match="defined twice"):
         parse(mutate(reuse))
+
+
+# -- X5: one sample CVE's statements match Amazon's document, field by field ----------------------------------------
+
+SAMPLE = "CVE-2021-47635"  # served at 2025/cve-2021-47635.json; recorded 2026-12-12, sha512 dbd35abe...61264
+NOT_SHIPPED = (
+    "Amazon Linux has not shipped the package affected by the security issue on this platform. It could also mean "
+    "that the issue was already fixed by the time the platform was first released or that the vulnerable code path "
+    "is disabled at build time."
+)
+# Read by hand from the recorded document's product_status, remediations and threats; it carries no flags.
+SAMPLE_ROWS = {
+    ("amzn2", "core", "kernel"): ("affected", None, None, "no_fix_planned: Will not fix"),
+    ("amzn2", "kernel-5.4", "kernel"): ("affected", None, None, "no_fix_planned: Will not fix"),
+    ("amzn2", "kernel-5.10", "kernel"): ("not_affected", None, NOT_SHIPPED, None),
+    ("amzn2", "kernel-5.15", "kernel"): ("not_affected", None, NOT_SHIPPED, None),
+    ("amzn2023", "core", "kernel"): ("not_affected", None, NOT_SHIPPED, None),
+}
+
+
+def _independent_rows(raw: bytes) -> dict[tuple[str, str, str], tuple]:
+    """The same claims read straight from the CSAF JSON, sharing no code with csaf.py."""
+    data = json.loads(raw)
+    vuln = data["vulnerabilities"][0]
+    words = {"known_affected": "affected", "known_not_affected": "not_affected", "fixed": "fixed"}
+    rows = {}
+    for kind, product_ids in vuln["product_status"].items():
+        for pid in product_ids:
+            platform, _, rest = pid.partition(":")
+            repository, package = rest.split("/", 1) if "/" in rest else ("core", rest)
+            action = next((f"{r['category']}: {r['details']}" for r in vuln.get("remediations", []) if pid in r["product_ids"]), None)
+            impact = next((t["details"] for t in vuln.get("threats", []) if t["category"] == "impact" and pid in t["product_ids"]), None)
+            flag = next((f["label"] for f in vuln.get("flags", []) if pid in f.get("product_ids", [])), None)
+            rows[(platform, repository, package)] = (words[kind], flag, impact, action)
+    return rows
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-2")
+def test_a_sample_cves_statements_match_its_document_field_by_field() -> None:
+    """X5's hit condition, pinned: CVE-2021-47635's statements match Amazon's document (status, platform,
+    repository, package, justification, impact, action), read three ways that must agree."""
+    raw = doc(SAMPLE)
+    assert _independent_rows(raw) == SAMPLE_ROWS
+    record = parse(raw, SAMPLE)
+    assert record.author == "Amazon Linux" and {st.revised_at for st in record.statements} == {"2025-10-08T00:00:00Z"}
+    planned = {
+        (st.platform, st.repository, st.package): (st.status, st.justification, st.impact_statement, st.action_statement)
+        for st in record.statements
+    }
+    assert planned == SAMPLE_ROWS
+
+
+@pytest.mark.django_db
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-6")
+def test_the_sample_lands_on_a_real_grid_as_its_document_says() -> None:
+    """The sample's plan imported into a real grid: each current statement, read back with the stream it is SCOPED_TO
+    and the vulnerability it ASSESSES, matches the document."""
+    from tap_plugin.vuln_mosaic.collectors.refresh.collector import statements_document
+
+    from tap_grid.grift import grift_import
+    from tap_grid.models import Edge
+    from tap_grid.registry import get_model_class
+    from tap_grid.services import create_node
+
+    assert create_node(vex.VULNERABILITY_TYPE, {"vuln_id": SAMPLE}).success
+    plan = vex_csaf.plan([parse(doc(SAMPLE), SAMPLE)], [(csaf.AMAZON_LINUX_NAMESPACE, SAMPLE)], [], [SAMPLE])
+    nodes = [e for e in plan.envelopes if e["entity"]["entity_type"] != "edge"]
+    edges = [e for e in plan.envelopes if e["entity"]["entity_type"] == "edge"]
+    assert grift_import(statements_document(nodes, edges)).success
+    statements = get_model_class(vex.STATEMENT_TYPE).objects.live().filter(state="current")
+    streams = get_model_class(vex.STREAM_TYPE)
+    vulnerability = get_model_class(vex.VULNERABILITY_TYPE).objects.live().get(vuln_id=SAMPLE)
+    on_grid = {}
+    for s in statements:
+        out = Edge.objects.live().filter(from_entity=s.entity)
+        stream = streams.objects.live().get(entity=out.get(edge_type=vex.SCOPED_TO).to_entity)
+        assert out.get(edge_type=vex.ASSESSES).to_entity == vulnerability.entity
+        assert (stream.ecosystem, s.author) == ("rpm", "Amazon Linux")
+        on_grid[(stream.distro, stream.repository, stream.name)] = (s.status, s.justification, s.impact_statement, s.action_statement)
+    assert on_grid == SAMPLE_ROWS
