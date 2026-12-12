@@ -32,7 +32,10 @@ APPLIED_REF = "refs/applied/last"
 DEFAULT_TIMEOUT = 600.0
 MAX_OUTPUT_BYTES = 256 * 1024 * 1024
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-_BATCH = 200
+# Object ids per prefetch fetch: George, Q58a (2026-12-12), "raise to 1000", on measurements against GitHub's
+# cvelistV5 (2026-12-12, 5,000 wanted ids from a fresh clone): 13.2 s at 200 per fetch, 5.1 s at 1,000, 3.4 s at
+# 5,000; GitHub accepted 5,000 object ids in one fetch. 200 was the earlier value.
+_BATCH = 1000
 
 
 class GitError(RuntimeError):

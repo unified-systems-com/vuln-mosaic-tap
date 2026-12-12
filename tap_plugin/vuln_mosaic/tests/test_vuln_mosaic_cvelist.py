@@ -290,3 +290,16 @@ def test_a_wanted_refresh_on_an_empty_store_fetches_only_through_the_prefetch(ho
     assert outcome.ok and outcome.counts["stored"] == len(wanted)
     assert seen == [set()], "a blob arrived before the batched prefetch"
     assert set(held(home)) == set(wanted)
+
+
+@pytest.mark.spec("req-vuln-mosaic-cvelist-6")
+def test_the_prefetch_asks_for_up_to_1000_object_ids_per_fetch(home) -> None:
+    """George, Q58a (2026-12-12): 1,000 object ids per fetch, on measured timings against GitHub."""
+    from tap_plugin.vuln_mosaic import gitops
+
+    assert gitops._BATCH == 1000
+    calls: list[int] = []
+    git = Git(home / "r.git", home)
+    git.run = lambda *args, **_: calls.append(sum(1 for a in args if len(a) == 40)) or b""  # type: ignore[method-assign]
+    git.prefetch_blobs([f"{i:040x}" for i in range(2500)])
+    assert calls == [1000, 1000, 500]
