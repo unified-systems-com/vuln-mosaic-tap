@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.13.0...v0.13.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* locate wanted cvelist ids without fetching a blob per id (VM-7) ([8e0a8ae](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8e0a8ae62dd4d5a0262c8ee1832d07ab0ef5049c))
+* locate wanted cvelist ids without fetching a blob per id (VM-7) ([376ef6f](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/376ef6f7ad99f38b9781de66cf5dd2479ed4f3d4))
+
 ## [0.13.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.12.3...v0.13.0) (2026-12-11)
 
 
