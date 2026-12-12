@@ -24,6 +24,12 @@ MAX_BYTES = 4 * 1024 * 1024 * 1024
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,63}$")
 
 
+# Call-site tokens for this module's messages (unique within the file).
+_SITE_REFUSED = "4a9c"
+_SITE_FAILED = "65f8"
+_SITE_UNCHANGED = "9155"
+
+
 def _validators(home: Path, key: str) -> dict[str, str]:
     try:
         return json.loads((files.source_dir(home, key) / "current" / "validators.json").read_text())
@@ -48,12 +54,18 @@ def refresh(ctx: RunContext) -> SourceOutcome:
         if not NAME_RE.fullmatch(eco) or (known is not None and eco not in known):
             outcome.ok = False
             outcome.notes.append(f"ecosystem {eco!r} refused: not a known ecosystem name")
+            ctx.progress.warn(_SITE_REFUSED, "OSV_ECOSYSTEM_SKIPPED", f"osv: ecosystem {eco!r} skipped: not a known ecosystem name", {"ecosystem": eco})
             continue
         try:
             stale_any |= bool(_one(ctx, eco, outcome, mirror_dir))
+            ctx.progress.add(f"{SOURCE}.ecosystems_done")
         except Exception as exc:  # one ecosystem failing never skips the others
             outcome.ok = False
             outcome.notes.append(f"{eco}: {exc}")
+            ctx.progress.warn(
+                _SITE_FAILED, "OSV_ECOSYSTEM_FAILED", f"osv: {eco}: not refreshed, the held build is kept: {exc}"[:500],
+                {"ecosystem": eco, "reason": str(exc)[:300]},
+            )
     if not outcome.ok:
         outcome.error = "; ".join(n for n in outcome.notes if "refused" in n or ": " in n)[:400]
     outcome.stale = stale_any if outcome.ok else None
@@ -86,6 +98,7 @@ def _one(ctx: RunContext, eco: str, outcome: SourceOutcome, mirror_dir: Path | N
                 if exc.status == 304:
                     files.touch_checked(ctx.home, key, now)
                     outcome.counts[f"{eco}_unchanged"] = 1
+                    ctx.progress.info(_SITE_UNCHANGED, "OSV_ECOSYSTEM_UNCHANGED", f"osv: {eco}: unchanged upstream (HTTP 304)", {"ecosystem": eco})
                     return is_stale(now, ctx.settings.sources[SOURCE].max_age_days, ctx.now())
                 raise
             validators = {k: v for k, v in (("etag", got.headers.get("etag")), ("last_modified", got.headers.get("last-modified"))) if v}

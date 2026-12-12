@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,6 +18,11 @@ from tap_plugin.vuln_mosaic.wanted import scan_wanted_files, wanted_set
 SOURCE = "cvelist"
 HOSTS = frozenset({"github.com"})
 
+# Call-site tokens for this module's messages (unique within the file).
+_SITE_APPLY = "2723"
+_SITE_QUARANTINED = "1f7b"
+_SITE_PLANNED = "5f26"
+
 
 def repo_path(home: Path) -> Path:
     return home / "git" / "cvelistV5.git"
@@ -31,6 +37,13 @@ def apply_shas(
     A record that fails verification is quarantined and the previous good copy stays
     (req-vuln-mosaic-integrity-1). The good records of the batch are applied together.
     """
+    progress, label = getattr(git, "progress", None), getattr(git, "label", "git")
+    if progress is not None:
+        progress.info(
+            _SITE_APPLY, "RECORDS_TO_APPLY",
+            f"{label}: fetching and verifying {len(wanted_shas)} record(s)" + (" (blobs prefetched by id)" if prefetch else ""),
+            {"source": label, "records": len(wanted_shas), "prefetch": prefetch},
+        )
     if prefetch:
         git.prefetch_blobs(list(wanted_shas.values()))
     blobs = git.read_blobs(list(wanted_shas.values()))
@@ -44,11 +57,24 @@ def apply_shas(
             bad.append((cve_id, str(exc)))
             continue
         good.append((cve_id, checked.state, checked.date_updated, raw))
+    for cve_id, reason in bad:
+        if progress is not None:
+            progress.warn(
+                _SITE_QUARANTINED, "RECORD_QUARANTINED",
+                f"{label}: {cve_id}: failed verification and was quarantined; the held copy is kept: {reason}"[:500],
+                {"source": label, "id": cve_id, "reason": reason[:300]},
+            )
+    started = time.monotonic()
     with store.transaction():
         for cve_id, state, updated, raw in good:
             store.put(cve_id, state, updated, raw)
         for cve_id, reason in bad:
             store.quarantine(cve_id, reason)
+    if progress is not None:
+        progress.add(f"{label}.store_write.ms", max(0, int((time.monotonic() - started) * 1000)))
+        progress.add(f"{label}.stored", len(good))
+        if bad:
+            progress.add(f"{label}.quarantined", len(bad))
     return len(good), len(bad)
 
 
@@ -123,6 +149,12 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
                 else:
                     outcome.counts["absent_upstream"] = outcome.counts.get("absent_upstream", 0) + 1
 
+    ctx.progress.info(
+        _SITE_PLANNED, "CVELIST_PLANNED",
+        f"cvelist: tip {tip[:12]}; {len(to_put)} record(s) to store, {len(to_delete)} to delete, "
+        f"{outcome.counts.get('absent_upstream', 0)} wanted id(s) absent upstream",
+        {"tip": tip, "to_put": len(to_put), "to_delete": len(to_delete), "mode": cfg.mode, "first_run": last is None},
+    )
     stored, bad = apply_shas(git, store, to_put, prefetch=not full and not mirror_dir) if to_put else (0, 0)
     with store.transaction():
         for cve_id in to_delete:

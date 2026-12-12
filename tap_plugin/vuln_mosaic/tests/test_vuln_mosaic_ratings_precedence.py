@@ -323,8 +323,10 @@ class TestTheCollectorSubmitsOnce:
         from tap_cares.run_report import seal
         from tap_cares.tests.fakes import fake_config
 
+        from .test_vuln_mosaic_refresh import replay
+
         report = RunReport(enrich=enrich)
-        monkeypatch.setattr(mod, "run_refresh", lambda **kw: report)
+        monkeypatch.setattr(mod, "run_refresh", lambda **kw: replay(report, kw))
         config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"]})
         ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
         submitted: list = []

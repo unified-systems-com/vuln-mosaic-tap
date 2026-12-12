@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import ssl
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any, Protocol
+from typing import IO, TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    from tap_plugin.vuln_mosaic.progress import Progress
 
 DEFAULT_TIMEOUT = 60.0
 USER_AGENT = "vuln-mosaic-tap (+https://github.com/unified-systems-com/vuln-mosaic-tap)"
@@ -69,6 +73,20 @@ class Fetcher:
     def __init__(self, allowed_hosts: frozenset[str], opener: Opener | None = None) -> None:
         self._allowed = allowed_hosts
         self._opener: Opener = opener if opener is not None else default_opener(allowed_hosts)
+        # Set by the refresh (req-vuln-mosaic-refresh-progress): requests, bytes received, failures and wall time
+        # become counts under "<label>.http", so a run says how many requests each source made and what they cost.
+        self.progress: Progress | None = None
+        self.label = "http"
+
+    def _account(self, started: float, received: int, failed: bool) -> None:
+        if self.progress is None:
+            return
+        self.progress.add(f"{self.label}.http.requests")
+        if failed:
+            self.progress.add(f"{self.label}.http.failed")
+        if received:
+            self.progress.add(f"{self.label}.http.bytes", received)
+        self.progress.add(f"{self.label}.http.ms", max(0, int((time.monotonic() - started) * 1000)))
 
     def _open(self, url: str, timeout: float, headers: Mapping[str, str] | None) -> Any:
         check_url(url, self._allowed)
@@ -86,12 +104,20 @@ class Fetcher:
     def get_bytes(
         self, url: str, *, max_bytes: int, timeout: float = DEFAULT_TIMEOUT, headers: Mapping[str, str] | None = None
     ) -> tuple[bytes, Mapping[str, str]]:
-        response = self._open(url, timeout, headers)
+        started = time.monotonic()
+        try:
+            response = self._open(url, timeout, headers)
+        except FetchError:
+            self._account(started, 0, True)
+            raise
+        body, read_whole = b"", False
         try:
             body = response.read(max_bytes + 1)
             header_map = {k.lower(): v for k, v in response.headers.items()}
+            read_whole = True
         finally:
             response.close()
+            self._account(started, len(body), not read_whole)
         if len(body) > max_bytes:
             raise FetchError(f"{url}: body larger than {max_bytes} bytes")
         return body, header_map
@@ -106,8 +132,13 @@ class Fetcher:
         headers: Mapping[str, str] | None = None,
     ) -> Downloaded:
         """Stream to ``dest`` (created exclusively) with a size cap; the digest is of what was received."""
-        response = self._open(url, timeout, headers)
-        digest, size = hashlib.sha256(), 0
+        started = time.monotonic()
+        try:
+            response = self._open(url, timeout, headers)
+        except FetchError:
+            self._account(started, 0, True)
+            raise
+        digest, size, read_whole = hashlib.sha256(), 0, False
         try:
             header_map = {k.lower(): v for k, v in response.headers.items()}
             declared = header_map.get("content-length")
@@ -116,8 +147,10 @@ class Fetcher:
             with open(dest, "xb") as out:
                 _copy(response, out, digest, max_bytes, url)
                 size = out.tell()
+            read_whole = True
         finally:
             response.close()
+            self._account(started, size, not read_whole)
         if declared is not None and declared.isdigit() and int(declared) != size:
             raise FetchError(f"{url}: truncated ({size} of {declared} bytes)")
         return Downloaded(digest.hexdigest(), size, header_map)

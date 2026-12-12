@@ -33,6 +33,12 @@ MAX_BODY = 64 * 1024 * 1024
 MAX_PAGES = 50
 BACKOFF = (30.0, 60.0, 120.0)
 
+# Call-site tokens for this module's messages (unique within the file).
+_SITE_RETRY = "8fe6"
+_SITE_QUARANTINED = "4428"
+_SITE_BY_ID = "848b"
+_SITE_WINDOWS = "8532"
+
 
 class _Throttle:
     def __init__(self, sleep: Callable[[float], None]) -> None:
@@ -54,6 +60,12 @@ def _query(ctx: RunContext, throttle: _Throttle, params: dict[str, str], sleep: 
             return json.loads(body)
         except FetchError as exc:
             if exc.status in (403, 429) and delay is not None:
+                ctx.progress.add(f"{SOURCE}.retries")
+                ctx.progress.warn(
+                    _SITE_RETRY, "NVD_REQUEST_RETRIED",
+                    f"NVD answered HTTP {exc.status}; waiting {delay:.0f} s and retrying",
+                    {"status": exc.status, "wait_s": delay},
+                )
                 sleep(delay)
                 continue
             raise
@@ -62,7 +74,9 @@ def _query(ctx: RunContext, throttle: _Throttle, params: dict[str, str], sleep: 
     raise FetchError("NVD kept refusing after backoff")  # pragma: no cover
 
 
-def _store(store: RecordStore, items: list[dict], wanted: set[str] | None, requested: str | None = None) -> tuple[int, int]:
+def _store(
+    ctx: RunContext, store: RecordStore, items: list[dict], wanted: set[str] | None, requested: str | None = None
+) -> tuple[int, int]:
     """Verify and store NVD objects. For a by-id request (``requested``) every object must be that
     id: a foreign answer is quarantined, never silently skipped. For a window query (``wanted``) objects
     outside the held/wanted set are simply not ours and are skipped."""
@@ -78,9 +92,17 @@ def _store(store: RecordStore, items: list[dict], wanted: set[str] | None, reque
             except IntegrityError as exc:
                 store.quarantine(requested or str(cve_id), str(exc))
                 bad += 1
+                ctx.progress.warn(
+                    _SITE_QUARANTINED, "NVD_RECORD_QUARANTINED",
+                    f"NVD {requested or cve_id}: quarantined: {exc}"[:500],
+                    {"cve": str(requested or cve_id), "reason": str(exc)[:300]},
+                )
                 continue
             store.put(cve_id, checked.state, checked.date_updated, raw)
             stored += 1
+    ctx.progress.add(f"{SOURCE}.stored", stored)
+    if bad:
+        ctx.progress.add(f"{SOURCE}.quarantined", bad)
     return stored, bad
 
 
@@ -98,15 +120,29 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
     wanted = wanted_set(scan, store)
     held = store.held_ids()
     stored = bad = 0
-    for cve_id in sorted(wanted - held):
+    missing = sorted(wanted - held)
+    ctx.progress.info(
+        _SITE_BY_ID, "NVD_BY_ID_PASS",
+        f"NVD: {len(missing)} wanted CVE(s) not held, one request each, at least {MIN_INTERVAL} s apart "
+        f"(about {len(missing) * MIN_INTERVAL / 60:.0f} min)",
+        {"missing": len(missing), "min_interval_s": MIN_INTERVAL},
+    )
+    for cve_id in missing:
         data = _query(ctx, throttle, {"cveId": validate_cve_id(cve_id)}, sleep)
+        ctx.progress.add(f"{SOURCE}.by_id_queried")
         items = data.get("vulnerabilities", [])
-        s, b = _store(store, items, None, requested=cve_id)
+        s, b = _store(ctx, store, items, None, requested=cve_id)
         if not items:
             outcome.counts["absent_upstream"] = outcome.counts.get("absent_upstream", 0) + 1
+            ctx.progress.set(f"{SOURCE}.absent_upstream", outcome.counts["absent_upstream"])
         stored, bad = stored + s, bad + b
     last_end = store.get_meta("last_mod_end")
     if last_end and held:
+        ctx.progress.info(
+            _SITE_WINDOWS, "NVD_CHANGES_PASS",
+            f"NVD: reading the records changed since {last_end}, in windows of at most {MAX_WINDOW.days} days",
+            {"since": last_end},
+        )
         start = parse_time(last_end)
         while start is not None and start < now_dt:
             end = min(start + MAX_WINDOW, now_dt)
@@ -121,7 +157,8 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
                     },
                     sleep,
                 )
-                s, b = _store(store, data.get("vulnerabilities", []), held | wanted)
+                ctx.progress.add(f"{SOURCE}.window_pages")
+                s, b = _store(ctx, store, data.get("vulnerabilities", []), held | wanted)
                 stored, bad = stored + s, bad + b
                 index += int(data.get("resultsPerPage", PAGE))
                 if index >= int(data.get("totalResults", 0)):

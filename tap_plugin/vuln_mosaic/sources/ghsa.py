@@ -23,6 +23,7 @@ from tap_plugin.vuln_mosaic.wanted import scan_wanted_files, wanted_set
 SOURCE = "ghsa"
 HOSTS = frozenset({"github.com"})
 REMOTE = "https://github.com/github/advisory-database.git"
+_SITE_PLANNED = "50f3"  # call-site token, unique within the file
 TREE = "advisories/"
 
 
@@ -117,6 +118,12 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
             else:
                 outcome.counts["absent_upstream"] = outcome.counts.get("absent_upstream", 0) + 1
 
+    ctx.progress.info(
+        _SITE_PLANNED, "GHSA_PLANNED",
+        f"ghsa: tip {tip[:12]}; {len(to_put)} advisory(ies) to store, {len(to_delete)} to delete, "
+        f"{outcome.counts.get('absent_upstream', 0)} wanted id(s) absent upstream",
+        {"tip": tip, "to_put": len(to_put), "to_delete": len(to_delete), "first_run": last is None},
+    )
     stored, bad = apply_shas(git, store, to_put, prefetch=True, check=check_ghsa_advisory) if to_put else (0, 0)
     with store.transaction():
         for ghsa_id in to_delete:

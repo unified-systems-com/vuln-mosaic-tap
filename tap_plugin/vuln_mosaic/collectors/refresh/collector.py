@@ -3,8 +3,9 @@
 Registered as ``vuln_mosaic:refresh``. It writes the stores under the plugin's data directory, patches the
 vulnerability nodes already on the grid, and lands at most ONE GRIFT batch: the issuer rating nodes the grid
 write gathered (req-vuln-mosaic-ratings). It reports only through the run context core hands to ``run(self, ctx)`` (tap 0.6.4,
-req-tap-cares-run-report): one scope per enabled source plus the grid write, each with its terminal
-status, and each source's outcome as a diagnostic. A run in which any source failed or is stale
+req-tap-cares-run-report): one scope per phase, each given its terminal status the moment that phase
+finishes, with counts set as the work happens, so the run page shows progress mid-run
+(req-tap-cares-run-progress, req-vuln-mosaic-refresh-progress). A run in which any source failed or is stale
 concludes ``partial`` or ``failed`` naming those sources, never ``complete``.
 """
 
@@ -20,7 +21,19 @@ from tap_plugin.vuln_mosaic.collectors.refresh.gridwrite import enrich_grid
 from tap_plugin.vuln_mosaic.enrich import CVSS_SOURCES, precedence_conflicts
 from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.locking import LockBusy
-from tap_plugin.vuln_mosaic.outcome import RunReport, SourceOutcome
+from tap_plugin.vuln_mosaic.outcome import RunReport
+from tap_plugin.vuln_mosaic.progress import (
+    COMPLETE,
+    CSAF_PLAN,
+    FAILED,
+    GRID_ENRICH,
+    GRID_READ,
+    NOT_ATTEMPTED,
+    RETIRE_ALAS,
+    STATEMENTS,
+    Progress,
+    source_phase,
+)
 from tap_plugin.vuln_mosaic.refresh import ORDER, run_refresh
 from tap_plugin.vuln_mosaic.settings import Settings, SettingsError, load_settings
 from tap_plugin.vuln_mosaic.sources import csaf_vex, cvelist, epss, ghsa, kev, nvd, osv
@@ -41,20 +54,16 @@ if TYPE_CHECKING:
     from tap_cares.run_context import CollectionContext
 
 # record_* call-site tokens (minted via scripts/log-site-id; unique within this file).
+# The sources' and the grid write's own messages carry their own modules' tokens, through progress.Progress.
 _SITE_STARTED = "3bd9"
-_SITE_SOURCE_OK = "db95"
-_SITE_SOURCE_STALE = "f009"
-_SITE_SOURCE_FAILED = "e326"
 _SITE_SETTINGS = "5431"
 _SITE_HOME = "7c0e"
 _SITE_BUSY = "c2f7"
-_SITE_WANTED_PROBLEM = "5f67"
 _SITE_FINISHED = "f2d3"
-_SITE_GRID_PROBLEM = "b3eb"
-_SITE_GRID_WRITE_PROBLEM = "a576"
 _SITE_GRID_WRITE_FAILED = "3e88"
 _SITE_PRECEDENCE = "9d41"
 _SITE_STATEMENTS_REJECTED = "6b0c"
+_SITE_STATEMENTS_SUBMIT = "d1d3"
 
 _HOSTS = {
     "cvelist": cvelist.HOSTS,
@@ -72,12 +81,9 @@ def _hosts(name: str, settings: Settings) -> frozenset[str]:
     return csaf_vex.hosts(settings) if name == csaf_vex.SOURCE else _HOSTS[name]
 
 
-# The run's scopes (req-tap-cares-run-conclusion). Plain names only: the report's sanitizer masks any envelope value
-# inside a scope key, and these are fixed words, never a host or a URL.
-_SOURCE_KIND = "source"
-_GRID_SCOPE = Scope("grid", "enrich")
-# The node-creating write: issuer ratings today, and any other node a source makes. One GRIFT batch per run.
-_STATEMENTS_SCOPE = Scope("grid", "statements")
+# The run's scopes (req-tap-cares-run-conclusion), one per phase, named "<kind>:<key>" after it (progress.py). Plain
+# names only: the report's sanitizer masks any envelope value inside a scope key, and these are fixed words, never a
+# host or a URL. The statements scope is the node-creating write: one GRIFT batch per run.
 STATEMENTS_BATCH_NAME = "vuln_mosaic statements"
 
 
@@ -183,45 +189,31 @@ class VulnMosaicRefreshCollector(CollectorBase):
 
         scopes = _declared_scopes(settings)
         if scopes:
-            ctx.report.declare_scopes(scopes)
+            ctx.report.declare_scopes(list(scopes.values()))
         else:
             ctx.report.declare_no_scopes()
+        # Every phase finishes its own scope as it ends, and sets its counts as it goes (req-vuln-mosaic-refresh-progress).
+        progress = Progress(ctx.report, scopes)
 
         sources = tuple(self.config.settings["cvss_overwrite_sources"])  # required by the schema
         precedence = tuple(self.config.settings["cvss_source_precedence"])  # required by the schema (v2)
-        writer = functools.partial(enrich_grid, overwrite_sources=sources, precedence=precedence)
+        writer = functools.partial(enrich_grid, overwrite_sources=sources, precedence=precedence, progress=progress)
         try:
-            report = run_refresh(settings=settings, grid_reader=read_grid_ids, grid_writer=writer)
+            report = run_refresh(settings=settings, grid_reader=read_grid_ids, grid_writer=writer, progress=progress)
         except LockBusy:
             summary = "Another refresh holds the writer lock; this run did nothing."
             ctx.report.set_summary(summary)
             ctx.report.error(_SITE_BUSY, "REFRESH_ALREADY_RUNNING", summary)
-            for scope in scopes:
-                ctx.report.scope_done(scope, "not_attempted", reason="refresh_already_running")
+            progress.finish_remaining("refresh_already_running")
             ctx.report.conclude("failed", reason="refresh_already_running")
             return
 
-        for note in report.wanted_problems:
-            ctx.report.warn(_SITE_WANTED_PROBLEM, "WANTED_FILE_PROBLEM", note)
-        for note in report.grid_problems:
-            ctx.report.warn(_SITE_GRID_PROBLEM, "GRID_READ_PROBLEM", note)
-        if report.enrich is not None:
-            for note in report.enrich.problems:
-                ctx.report.warn(_SITE_GRID_WRITE_PROBLEM, "GRID_WRITE_PROBLEM", note)
-            if report.enrich.broken:
-                ctx.report.error(_SITE_GRID_WRITE_FAILED, "GRID_WRITE_FAILED", "Enriching the vulnerability nodes failed outright; the sources were refreshed.")
-            if _GRID_SCOPE in scopes:
-                if report.enrich.broken:
-                    ctx.report.scope_done(_GRID_SCOPE, "failed", reason="grid_write_failed")
-                else:
-                    ctx.report.scope_done(_GRID_SCOPE, "complete")
-        if _STATEMENTS_SCOPE in scopes:
-            _submit_statements(ctx, report)
-        for outcome in report.outcomes:
-            _record_outcome(ctx, outcome)
-            scope = Scope(_SOURCE_KIND, outcome.source)
-            if scope in scopes:
-                _scope_outcome(ctx, scope, outcome)
+        if report.enrich is not None and report.enrich.broken and not report.enrich.raised:
+            ctx.report.error(_SITE_GRID_WRITE_FAILED, "GRID_WRITE_FAILED", "Enriching the vulnerability nodes failed outright: every patch was refused; the sources were refreshed.")
+        if STATEMENTS in scopes:
+            _submit_statements(ctx, report, progress)
+        # A grid phase that never ended (the write raised part-way) is failed if it began and not attempted if not.
+        progress.finish_remaining("grid_write_failed")
         _record_counts(ctx, report)
         ctx.report.set_summary(report.summary()[:400])
         ctx.report.info(_SITE_FINISHED, "RUN_FINISHED", ctx.report.summary, message_data=_report_data(report))
@@ -276,12 +268,22 @@ class VulnMosaicRefreshCollector(CollectorBase):
         return CollectorSelfTestResult.from_checks(checks, summary="vuln_mosaic self-test")
 
 
-def _declared_scopes(settings: Settings) -> list[Scope]:
-    """What this run will do, known before it starts: each enabled source, in run order, then the grid writes."""
-    scopes = [Scope(_SOURCE_KIND, name) for name in ORDER if settings.sources[name].enabled]
+def _scope(phase: str) -> Scope:
+    kind, _, key = phase.partition(":")
+    return Scope(kind, key)
+
+
+def _declared_scopes(settings: Settings) -> dict[str, Scope]:
+    """What this run will do, known before it starts, in run order, by phase name: the grid read, each enabled
+    source, then the grid write's phases (the CSAF plan only when that source is on) and the statements import."""
+    phases: list[str] = [GRID_READ] if settings.grid.enabled else []
+    phases.extend(source_phase(name) for name in ORDER if settings.sources[name].enabled)
     if settings.grid.enabled and settings.grid.enrich:
-        scopes.extend((_GRID_SCOPE, _STATEMENTS_SCOPE))
-    return scopes
+        phases.extend((GRID_ENRICH, RETIRE_ALAS))
+        if settings.sources["csaf_vex"].enabled:
+            phases.append(CSAF_PLAN)
+        phases.append(STATEMENTS)
+    return {phase: _scope(phase) for phase in phases}
 
 
 def statements_document(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) -> dict[str, Any]:
@@ -306,58 +308,30 @@ def statements_document(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]
     return {"metadata": build_header(doc), **doc}
 
 
-def _submit_statements(ctx: CollectionContext, report: RunReport) -> None:
-    """Land the gathered nodes in one batch. A refused batch fails its scope; the sources and patches stand."""
+def _submit_statements(ctx: CollectionContext, report: RunReport, progress: Progress) -> None:
+    """Land the gathered nodes in one batch. A refused batch fails its scope; the sources and patches stand. A plan
+    that could not be made fails its own phase (grid:retire_alas, grid:csaf_vex_plan), not this one."""
     enrich = report.enrich
     if enrich is None or enrich.raised:
-        ctx.report.scope_done(_STATEMENTS_SCOPE, "not_attempted", reason="grid_write_failed")
+        progress.end(STATEMENTS, NOT_ATTEMPTED, reason="grid_write_failed")
         return
-    # A source whose statements could not be planned leaves the scope partial, whatever else lands.
-    not_planned = "alas_retirement_not_planned" if enrich.alas_retirement_not_planned else None
-    not_planned = "csaf_vex_not_planned" if enrich.csaf_vex_not_planned else not_planned
-    landed = "partial" if not_planned else "complete"
-    reason = {"reason": not_planned} if not_planned else {}
+    nodes, edges = len(enrich.grift_nodes), len(enrich.grift_edges)
+    progress.begin(STATEMENTS, f"Importing {nodes} node(s) and {edges} edge(s) in one batch.", {"nodes": nodes, "edges": edges})
     if not enrich.grift_nodes:
-        ctx.report.scope_done(_STATEMENTS_SCOPE, landed, **reason)
+        progress.end(STATEMENTS, COMPLETE)
         return
+    progress.set("statements.nodes_submitted", nodes)
+    progress.set("statements.edges_submitted", edges)
     result = ctx.submit_grift(statements_document(enrich.grift_nodes, enrich.grift_edges), on_rejection="return")
     if result.errors:
         text = "; ".join(str(getattr(e, "message", e)) for e in list(result.errors)[:5])[:400]
-        ctx.report.error(
+        progress.error(
             _SITE_STATEMENTS_REJECTED, "STATEMENTS_BATCH_REJECTED", f"The issuer ratings and VEX statements were not written: {text}"
         )
-        ctx.report.scope_done(_STATEMENTS_SCOPE, "failed", reason="statements_rejected", message=text)
+        progress.end(STATEMENTS, FAILED, reason="statements_rejected", message=text)
     else:
-        ctx.report.scope_done(_STATEMENTS_SCOPE, landed, **reason)
-
-
-def _scope_outcome(ctx: CollectionContext, scope: Scope, outcome: SourceOutcome) -> None:
-    """A failed source is a failed scope; a stale one is partial (fetched, but older than its bound)."""
-    if not outcome.ok:
-        ctx.report.scope_done(scope, "failed", reason="source_failed", message=(outcome.error or "")[:400])
-    elif outcome.stale and not outcome.skipped:
-        ctx.report.scope_done(scope, "partial", reason="source_stale")
-    else:
-        ctx.report.scope_done(scope, "complete")
-
-
-def _record_outcome(ctx: CollectionContext, outcome: SourceOutcome) -> None:
-    data: dict[str, Any] = {
-        "source": outcome.source,
-        "source_version": outcome.source_version,
-        "stale": outcome.stale,
-        "counts": outcome.counts,
-        "notes": outcome.notes,
-        "as_of": outcome.facts.as_of,
-        "checked_at": outcome.facts.checked_at,
-    }
-    if not outcome.ok:
-        data["reason"] = outcome.error
-        ctx.report.error(_SITE_SOURCE_FAILED, "SOURCE_FAILED", outcome.line(), message_data=data)
-    elif outcome.stale:
-        ctx.report.warn(_SITE_SOURCE_STALE, "SOURCE_STALE", outcome.line(), message_data=data)
-    else:
-        ctx.report.info(_SITE_SOURCE_OK, "SOURCE_REFRESHED", outcome.line(), message_data=data)
+        progress.info(_SITE_STATEMENTS_SUBMIT, "STATEMENTS_IMPORTED", f"Imported {nodes} node(s) and {edges} edge(s).", {"nodes": nodes, "edges": edges})
+        progress.end(STATEMENTS, COMPLETE)
 
 
 def _record_counts(ctx: CollectionContext, report: RunReport) -> None:
