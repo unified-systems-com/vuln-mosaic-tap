@@ -16,8 +16,15 @@ import os
 import re
 import subprocess
 import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tap_plugin.vuln_mosaic.progress import Progress
 
 REMOTE = "https://github.com/CVEProject/cvelistV5.git"
 BRANCH = "main"
@@ -119,6 +126,23 @@ class Git:
         self._home = home / "git-home"
         self._allow = allow_protocol
         self._timeout, self._max_output = timeout, max_output
+        # Set by the refresh (req-vuln-mosaic-refresh-progress): each network or bulk step's calls, objects and
+        # wall time become counts under "<label>.git.<step>", so a slow run says which step is slow.
+        self.progress: Progress | None = None
+        self.label = "git"
+
+    @contextmanager
+    def _step(self, step: str, objects: int = 0) -> Iterator[None]:
+        started = time.monotonic()
+        try:
+            yield
+        finally:
+            if self.progress is not None:
+                prefix = f"{self.label}.git.{step}"
+                self.progress.add(f"{prefix}.calls")
+                if objects:
+                    self.progress.add(f"{prefix}.objects", objects)
+                self.progress.add(f"{prefix}.ms", max(0, int((time.monotonic() - started) * 1000)))
 
     def _env(self) -> dict[str, str]:
         self._home.mkdir(parents=True, exist_ok=True)
@@ -175,7 +199,8 @@ class Git:
         """Fetch the branch tip at depth 1 and return its commit id."""
         args = ["fetch", "-q", "--depth", "1", "--no-tags"]
         args.append("--filter=blob:none" if blobless else "--no-filter")
-        self.run(*args, "origin", BRANCH)
+        with self._step("fetch_tip"):
+            self.run(*args, "origin", BRANCH)
         return self.run("rev-parse", "FETCH_HEAD").decode().strip()
 
     def applied(self) -> str | None:
@@ -202,7 +227,8 @@ class Git:
         for start in range(0, len(paths), 5000):
             chunk = paths[start : start + 5000]
             # Literal pathspecs: a path is matched as written, never as a glob.
-            out = self.run("--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", *chunk)
+            with self._step("blob_ids", len(chunk)):
+                out = self.run("--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", *chunk)
             for item in out.decode("utf-8", "surrogateescape").split("\0"):
                 meta, _, path = item.partition("\t")
                 parts = meta.split(" ")
@@ -217,8 +243,9 @@ class Git:
             if chunk:
                 # noop negotiation: we want only these blobs and send no "have" lines; with haves present the
                 # upstream's rev-list refuses a bare blob want ("bad revision").
-                self.run("-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags",
-                         "--no-write-fetch-head", "origin", *chunk)
+                with self._step("prefetch", len(chunk)):
+                    self.run("-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags",
+                             "--no-write-fetch-head", "origin", *chunk)
 
     def read_blobs(self, shas: list[str]) -> dict[str, bytes]:
         """Read blobs in bulk through ``cat-file --batch``, a bounded number per process."""
@@ -226,7 +253,8 @@ class Git:
         unique = [s for s in dict.fromkeys(shas) if _SHA_RE.fullmatch(s)]
         for start in range(0, len(unique), 400):
             chunk = unique[start : start + 400]
-            data = self.run("cat-file", "--batch", stdin=("\n".join(chunk) + "\n").encode())
+            with self._step("read_blobs", len(chunk)):
+                data = self.run("cat-file", "--batch", stdin=("\n".join(chunk) + "\n").encode())
             pos = 0
             for sha in chunk:
                 eol = data.index(b"\n", pos)

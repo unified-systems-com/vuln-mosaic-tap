@@ -10,6 +10,7 @@ from typing import Any
 
 from tap_plugin.vuln_mosaic.fetch import Fetcher
 from tap_plugin.vuln_mosaic.gitops import Git
+from tap_plugin.vuln_mosaic.progress import Progress
 from tap_plugin.vuln_mosaic.settings import Settings
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts
 
@@ -79,6 +80,7 @@ class RunContext:
     fetcher_factory: Callable[[frozenset[str]], Fetcher]
     git_factory: Callable[..., Git]  # (repo, home, remote=None); remote None is cvelistV5
     grid_ids: tuple[str, ...] = ()  # vulnerability ids read from the grid for this run (req-vuln-mosaic-wanted-7)
+    progress: Progress = field(default_factory=Progress)  # what the run says while it runs (req-vuln-mosaic-refresh-progress)
 
 
 @dataclass
