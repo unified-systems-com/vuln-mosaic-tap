@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import zipfile
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,10 +46,130 @@ def _info(facts: DatasetFacts, max_age_days: int) -> DatasetInfo:
 
 
 def _max_age(home: Path, source: str = "cvelist") -> int:
+    cache = _run_cache(home)
+    if cache is not None:
+        return cache.max_age(source)
     try:
         return load_settings(home).sources[source].max_age_days
     except SettingsError:
         return 3
+
+
+EPSS_ARTIFACT = "epss_scores.csv.gz"
+KEV_ARTIFACT = "known_exploited_vulnerabilities.json"
+
+
+class RunCache:
+    """What one enrich run reads once instead of once per node (vuln-mosaic-tap#92, VM-8).
+
+    The operator settings and the KEV catalog are read once per run. EPSS scores are read for the ids the run is about
+    to ask for, one pass of the scores file per page of nodes (``prime_epss``), so memory stays bounded by the page,
+    as the grid read is, instead of holding every score. Open only inside ``run_cache``; outside one, every lookup reads
+    as before. ``reads`` counts each file read, for the tests."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.reads = {"settings": 0, "kev": 0, "epss": 0}
+        self._settings: Any = None
+        self._infos: dict[str, DatasetInfo] = {}
+        self._kev: dict[str, dict[str, Any]] | None = None
+        self._kev_read = False
+        self._epss: dict[str, tuple[float, float]] = {}
+        self._epss_asked: set[str] = set()
+        self._epss_header: tuple[str | None, str | None] = (None, None)
+        self._epss_held: bool | None = None
+
+    def max_age(self, source: str) -> int:
+        if self._settings is None:
+            self.reads["settings"] += 1
+            try:
+                self._settings = load_settings(self.root)
+            except SettingsError as exc:
+                self._settings = exc
+        return 3 if isinstance(self._settings, SettingsError) else self._settings.sources[source].max_age_days
+
+    def file_info(self, source: str) -> DatasetInfo:
+        if source not in self._infos:
+            self._infos[source] = _info(files.read_facts(self.root, source), self.max_age(source))
+        return self._infos[source]
+
+    def kev_catalog(self) -> dict[str, dict[str, Any]] | None:
+        """The held catalog by CVE id (the first entry for an id, as the per-call scan finds it), or None if none."""
+        if not self._kev_read:
+            self._kev_read = True
+            self.reads["kev"] += 1
+            try:
+                handle = files.open_current(self.root, "kev", KEV_ARTIFACT)
+            except FileNotFoundError:
+                return None
+            with handle:
+                try:
+                    catalog = json.load(handle)
+                except ValueError:
+                    return None
+            self._kev = {}
+            for entry in catalog.get("vulnerabilities", []):
+                if isinstance(entry, dict) and isinstance(entry.get("cveID"), str):
+                    self._kev.setdefault(entry["cveID"], entry)
+        return self._kev
+
+    def prime_epss(self, ids: Iterable[str]) -> None:
+        """Read the scores of ``ids`` not yet asked for, in one pass of the held file."""
+        import gzip
+
+        wanted = {i for i in ids if i not in self._epss_asked}
+        if not wanted or self._epss_held is False:
+            return
+        self.reads["epss"] += 1
+        try:
+            handle = files.open_current(self.root, "epss", EPSS_ARTIFACT)
+        except FileNotFoundError:
+            self._epss_held = False
+            return
+        self._epss_held = True
+        keys = {i.encode(): i for i in wanted}
+        with handle, gzip.open(handle, "rb") as rows:
+            first = rows.readline().decode().strip()
+            if first.startswith("#"):
+                parts = dict(p.split(":", 1) for p in first[1:].split(",") if ":" in p)
+                self._epss_header = (parts.get("model_version"), parts.get("score_date"))
+            for line in rows:
+                cve, _, rest = line.partition(b",")
+                if cve in keys:
+                    epss, percentile = rest.decode().strip().split(",")
+                    self._epss[keys[cve]] = (float(epss), float(percentile))
+        self._epss_asked |= wanted
+
+    def epss(self, cve_id: str) -> EpssResult:
+        if cve_id not in self._epss_asked:
+            self.prime_epss((cve_id,))  # an id the run did not prime: read for it alone, as before
+        info = self.file_info("epss")
+        if not self._epss_held:
+            return EpssResult(NOT_FETCHED, None, None, None, None, info)
+        model_version, score_date = self._epss_header
+        if cve_id in self._epss:
+            epss, percentile = self._epss[cve_id]
+            return EpssResult(SCORED, epss, percentile, model_version, score_date, info)
+        return EpssResult(NOT_SCORED, None, None, model_version, score_date, info)
+
+
+_CACHE: contextvars.ContextVar[RunCache | None] = contextvars.ContextVar("vuln_mosaic_run_cache", default=None)
+
+
+@contextmanager
+def run_cache(home: Path | None = None) -> Iterator[RunCache]:
+    """Read the settings, KEV and EPSS once for the lookups made inside the block (one enrich run)."""
+    cache = RunCache(resolve_home(home))
+    token = _CACHE.set(cache)
+    try:
+        yield cache
+    finally:
+        _CACHE.reset(token)
+
+
+def _run_cache(root: Path) -> RunCache | None:
+    cache = _CACHE.get()
+    return cache if cache is not None and cache.root == root else None
 
 
 def get_cve(cve_id: str, *, home: Path | None = None, queue: bool = True) -> LookupResult:
@@ -317,6 +440,9 @@ class EpssResult:
 
 
 def _file_info(root: Path, source: str) -> DatasetInfo:
+    cache = _run_cache(root)
+    if cache is not None:
+        return cache.file_info(source)
     try:
         age = load_settings(root).sources[source].max_age_days
     except SettingsError:
@@ -329,6 +455,13 @@ def get_kev(cve_id: str, *, home: Path | None = None) -> KevResult:
     validate_cve_id(cve_id)
     root = resolve_home(home)
     info = _file_info(root, "kev")
+    cache = _run_cache(root)
+    if cache is not None:
+        catalog = cache.kev_catalog()
+        if catalog is None:
+            return KevResult(NOT_FETCHED, None, info)
+        entry = catalog.get(cve_id)
+        return KevResult(LISTED, entry, info) if entry is not None else KevResult(NOT_LISTED, None, info)
     try:
         handle = files.open_current(root, "kev", "known_exploited_vulnerabilities.json")
     except FileNotFoundError:
@@ -350,9 +483,12 @@ def get_epss(cve_id: str, *, home: Path | None = None) -> EpssResult:
 
     validate_cve_id(cve_id)
     root = resolve_home(home)
+    cache = _run_cache(root)
+    if cache is not None:
+        return cache.epss(cve_id)
     info = _file_info(root, "epss")
     try:
-        handle = files.open_current(root, "epss", "epss_scores.csv.gz")
+        handle = files.open_current(root, "epss", EPSS_ARTIFACT)
     except FileNotFoundError:
         return EpssResult(NOT_FETCHED, None, None, None, None, info)
     prefix = f"{cve_id},".encode()
