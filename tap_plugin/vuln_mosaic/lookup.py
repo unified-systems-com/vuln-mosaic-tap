@@ -63,8 +63,8 @@ class RunCache:
     """What one enrich run reads once instead of once per node (vuln-mosaic-tap#92, VM-8).
 
     The operator settings and the KEV catalog are read once per run. EPSS scores are read for the ids the run is about
-    to ask for, one pass of the scores file per page of nodes (``prime_epss``), so memory stays bounded by the page,
-    as the grid read is, instead of holding every score. Open only inside ``run_cache``; outside one, every lookup reads
+    to ask for, one pass of the scores file per page of nodes (``prime_epss``). Each pass replaces the last page's
+    scores, so memory stays bounded by the page, as the grid read is, instead of growing with the run. Open only inside ``run_cache``; outside one, every lookup reads
     as before. ``reads`` counts each file read, for the tests."""
 
     def __init__(self, root: Path) -> None:
@@ -113,13 +113,16 @@ class RunCache:
                     self._kev.setdefault(entry["cveID"], entry)
         return self._kev
 
-    def prime_epss(self, ids: Iterable[str]) -> None:
-        """Read the scores of ``ids`` not yet asked for, in one pass of the held file."""
+    def prime_epss(self, ids: Iterable[str], *, new_page: bool = True) -> None:
+        """Read the scores of ``ids`` not yet asked for, in one pass of the held file. A new page replaces the scores
+        held; ``new_page=False`` adds to them (one id asked for outside its page)."""
         import gzip
 
-        wanted = {i for i in ids if i not in self._epss_asked}
+        wanted = set(ids) - self._epss_asked
         if not wanted or self._epss_held is False:
             return
+        if new_page:  # the last page's scores are done with: dropped rather than kept for the whole run
+            self._epss, self._epss_asked = {}, set()
         self.reads["epss"] += 1
         try:
             handle = files.open_current(self.root, "epss", EPSS_ARTIFACT)
@@ -142,7 +145,7 @@ class RunCache:
 
     def epss(self, cve_id: str) -> EpssResult:
         if cve_id not in self._epss_asked:
-            self.prime_epss((cve_id,))  # an id the run did not prime: read for it alone, as before
+            self.prime_epss((cve_id,), new_page=False)  # an id the run did not prime: read for it alone, as before
         info = self.file_info("epss")
         if not self._epss_held:
             return EpssResult(NOT_FETCHED, None, None, None, None, info)

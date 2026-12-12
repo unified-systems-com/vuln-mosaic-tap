@@ -579,7 +579,7 @@ def test_a_second_run_over_an_identical_listed_group_writes_nothing(home) -> Non
 # --- VM-8: the datasets are read once per run, not once per node (vuln-mosaic-tap#92) ----------------------------
 
 
-@pytest.mark.spec("req-vuln-mosaic-enrich-15")
+@pytest.mark.spec("req-vuln-mosaic-enrich-16")
 def test_one_enrich_run_reads_epss_kev_and_settings_once_not_per_node(home, monkeypatch) -> None:
     """600 nodes over two pages of the node read: the EPSS file is read once per page, the KEV catalog and the
     settings once per run. Each used to be read once per node, about 0.12 s a node on a real stack."""
@@ -610,7 +610,7 @@ def test_one_enrich_run_reads_epss_kev_and_settings_once_not_per_node(home, monk
     assert patched["eid-600"]["kev"] is True and patched["eid-600"]["epss_score"] == 0.97 and patched["eid-1"] == {"kev": False, "kev_catalog_version": "2026.10.15"}
 
 
-@pytest.mark.spec("req-vuln-mosaic-enrich-15")
+@pytest.mark.spec("req-vuln-mosaic-enrich-16")
 def test_outside_a_run_each_lookup_still_reads_for_itself(home) -> None:
     """The cache lives only inside run_cache: the panel and the commands read as they always did."""
     from tap_plugin.vuln_mosaic.lookup import SCORED, get_epss, run_cache
@@ -621,3 +621,27 @@ def test_outside_a_run_each_lookup_still_reads_for_itself(home) -> None:
         get_epss(LOG4SHELL, home=home)
         assert cache.reads["epss"] == 1, "an id already read is not read again"
     assert get_epss(LOG4SHELL, home=home).state == SCORED and cache.reads["epss"] == 1
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-16")
+def test_the_epss_scores_held_are_one_pages_not_the_runs(home) -> None:
+    """Review round 1 (#93): each page's priming replaces the last, so the held scores never grow with the run."""
+    from tap_plugin.vuln_mosaic.lookup import SCORED, get_epss, run_cache
+
+    seed(home)
+    with run_cache(home) as cache:
+        cache.prime_epss([LOG4SHELL, "CVE-2026-00001"])
+        assert set(cache._epss) == {LOG4SHELL}
+        cache.prime_epss(["CVE-2026-00002", "CVE-2026-00003"])  # the next page
+        assert cache._epss == {} and cache._epss_asked == {"CVE-2026-00002", "CVE-2026-00003"}
+        assert get_epss(LOG4SHELL, home=home).state == SCORED  # an id no longer held is read again, correctly
+
+
+def test_an_id_asked_outside_its_page_does_not_drop_the_page(home) -> None:
+    from tap_plugin.vuln_mosaic.lookup import run_cache
+
+    seed(home)
+    with run_cache(home) as cache:
+        cache.prime_epss([LOG4SHELL])
+        cache.epss("CVE-2026-00009")  # not on the page: read alone, added
+        assert LOG4SHELL in cache._epss and cache.reads["epss"] == 2
