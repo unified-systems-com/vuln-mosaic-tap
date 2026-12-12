@@ -1177,3 +1177,21 @@ def test_a_version_2_configuration_is_refused_until_the_width_is_declared() -> N
     assert validation_errors(declaration, {**base, "csaf_vex_max_concurrent_requests": 0})
     assert validation_errors(declaration, {**base, "csaf_vex_max_concurrent_requests": 1}) == []
     assert validation_errors(declaration, {**base, "csaf_vex_max_concurrent_requests": 64}) == [], "no ceiling of our own"
+
+
+def test_a_document_starting_after_a_refusal_sends_no_request(home, clock) -> None:
+    """Review round 2 (#96): a worker that starts once the refusal is known sends nothing."""
+    import threading
+
+    from tap_plugin.vuln_mosaic.sources.csaf_vex import _fetch_one
+
+    opener = FakeOpener(_parallel_routes())
+    ctx = _ctx(home, clock, opener, ids=PARALLEL)
+    refused = threading.Event()
+    refused.set()
+    got = _fetch_one(ctx, csaf_settings_feed(), _ppath(PARALLEL[0]), refused)
+    assert (got.requests, got.error, opener.requests) == (0, None, [])
+
+
+def csaf_settings_feed():  # type: ignore[no-untyped-def]
+    return _settings().sources["csaf_vex"].feeds[0]

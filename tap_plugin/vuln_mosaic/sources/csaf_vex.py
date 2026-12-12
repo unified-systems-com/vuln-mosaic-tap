@@ -282,6 +282,8 @@ class _Fetched:
 def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str, refused: threading.Event) -> _Fetched:
     """A worker's fetch of one document and its .sha512. Network only: the store, the report and the progress are
     touched on the run's own thread, from the result. A 403/429 sets ``refused``, so no new document is started."""
+    if refused.is_set():  # queued before the refusal was seen, starting after it: no request is sent (round 2, #96)
+        return _Fetched()
     fetcher = ctx.fetcher_factory(feed.hosts)
     try:
         fetcher.progress = None  # counted on the run's thread by _account, never from a worker
@@ -338,10 +340,12 @@ def _fetch_documents(ctx: RunContext, feed: CsafFeed, paths: list[str]) -> Itera
             if isinstance(got.error, Refused):
                 return
     finally:
-        for future in window:  # in flight when the run stopped: finished, counted, never applied
-            if not future.cancel():
-                _account(ctx.progress, future.result())
-        pool.shutdown(wait=True)
+        try:
+            for future in window:  # in flight when the run stopped: finished, counted, never applied
+                if not future.cancel():
+                    _account(ctx.progress, future.result())
+        finally:
+            pool.shutdown(wait=True)
 
 
 def _account(progress: Any, got: _Fetched) -> None:
