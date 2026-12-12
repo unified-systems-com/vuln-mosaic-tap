@@ -384,7 +384,7 @@ A refresh says what it is doing while it does it, through core's existing channe
 | --- | --- | :---: | --- | --- |
 | req-vuln-mosaic-refresh-progress-1 | A Scope Per Phase, Finished As It Ends | Implemented | The collector declares one scope per phase in run order, and each is finished before the next phase starts its work, with its elapsed time as a count. | Against core's RunReport with an `on_progress` hook. |
 | req-vuln-mosaic-refresh-progress-2 | Counts Move During A Run | Implemented | Counts are published while a source runs (a document published is visible before the next is fetched), not only at the end. | |
-| req-vuln-mosaic-refresh-progress-3 | Every Skip And Retry Warned | Implemented | Each skip or retry path warns with a code and its reason, on the report and on the log stream with the same `message_code` and `message_data`. | One test per path. |
+| req-vuln-mosaic-refresh-progress-3 | Every Skip And Retry Warned | Implemented | Each skip or retry path warns with a code and its reason, on the report and on the log stream with the same `message_code` and `message_data`. An absence recheck deferred because the last check is younger than `max_age_days` is scheduling, not a skip: it is counted under `unlisted_unconfirmed` and not warned, or every run would warn once per unlisted CVE. | One test per path. Deferral clarified in review round 2 on #89. |
 | req-vuln-mosaic-refresh-progress-4 | Site Tokens Unique | Implemented | Every site token is 4-hex and unique within its file, and every report call names a `_SITE_*` constant. | |
 
 ### CISA KEV Catalog
