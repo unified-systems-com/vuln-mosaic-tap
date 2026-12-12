@@ -415,6 +415,7 @@ def _routes(body: bytes | None = None, changed: str = "2026-12-11T10:00:00Z", di
 def _ctx(home, clock, opener, ids=(CVE,)):  # type: ignore[no-untyped-def]
     ctx = make_context(home, None, clock, _settings(), fetcher_for(opener))
     ctx.grid_ids = tuple(ids)
+    ctx.csaf_max_concurrent_requests = 1
     return ctx
 
 
@@ -1051,3 +1052,146 @@ def test_the_sample_lands_on_a_real_grid_as_its_document_says() -> None:
         assert (stream.ecosystem, s.author) == ("rpm", "Amazon Linux")
         on_grid[(stream.distro, stream.repository, stream.name)] = (s.status, s.justification, s.impact_statement, s.action_statement)
     assert on_grid == SAMPLE_ROWS
+
+
+# -- Q59: documents fetched N at a time, applied in CVE order -------------------------------------------------------
+
+PARALLEL = ("CVE-2021-44228", "CVE-2021-47635", "CVE-2024-6387", "CVE-2026-124333", "CVE-2026-89550")
+
+
+def _ppath(cve_id: str) -> str:
+    return f"{cve_id[4:8]}/{cve_id.lower()}.json"
+
+
+class _Tracking(FakeOpener):
+    """Serves the routes slowly enough that fetches overlap, and records how many were in flight at once."""
+
+    def __init__(self, routes) -> None:  # type: ignore[no-untyped-def]
+        import threading
+
+        super().__init__(routes)
+        self.lock, self.in_flight, self.peak = threading.Lock(), 0, 0
+
+    def open(self, request, timeout):  # type: ignore[no-untyped-def]
+        import time as _time
+
+        with self.lock:
+            self.in_flight += 1
+            self.peak = max(self.peak, self.in_flight)
+        try:
+            _time.sleep(0.05)
+            return super().open(request, timeout)
+        finally:
+            with self.lock:
+                self.in_flight -= 1
+
+
+def _parallel_routes(**override: object) -> dict:
+    rows = [(_ppath(c), "2026-12-12T00:00:00Z") for c in PARALLEL]
+    routes = {
+        METADATA_URL: ((CORPUS / "provider-metadata.json").read_bytes(), {}),
+        VEX_DIR + "changes.csv": (_changes(*rows), {}),
+    }
+    for cve_id in PARALLEL:
+        url = VEX_DIR + _ppath(cve_id)
+        routes[url] = (doc(cve_id), {})
+        routes[url + ".sha512"] = (sha(doc(cve_id)), {})
+    routes.update(override)
+    return routes
+
+
+def _run_at(home, clock, routes, width):  # type: ignore[no-untyped-def]
+    from tap_plugin.vuln_mosaic.progress import Progress
+
+    from tap_cares.run_report import RunReport
+
+    report = RunReport()
+    opener = _Tracking(routes)
+    ctx = _ctx(home, clock, opener, ids=PARALLEL)
+    ctx.csaf_max_concurrent_requests = width
+    ctx.progress = Progress(report)
+    with _store(home) as store:
+        out = source.refresh(ctx, store)
+        held = {cve_id: store.get(f"amazon/{cve_id}") for cve_id in PARALLEL}
+    return out, held, report, opener
+
+
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-10")
+class TestConcurrentFetch:
+    def test_n_at_once_all_verified_and_the_same_as_one_at_a_time(self, tmp_path, clock, monkeypatch) -> None:
+        results = {}
+        for width in (1, 4):
+            home = tmp_path / f"w{width}"
+            home.mkdir()
+            out, held, report, opener = _run_at(home, clock, _parallel_routes(), width)
+            assert out.ok, out.error
+            assert all(h is not None and h.state == source.PUBLISHED and h.raw == doc(c) for c, h in held.items())
+            assert opener.peak == width, f"{opener.peak} in flight at width {width}"
+            results[width] = (out.counts, [(e["message_code"], e["message_data"]) for e in report.entries("info") + report.entries("warn")])
+        assert results[1] == results[4], "the counts and the messages are the same at any width, in the same order"
+
+    def test_one_failure_does_not_hide_the_others(self, home, clock) -> None:
+        bad_digest = VEX_DIR + _ppath(PARALLEL[1]) + ".sha512"
+        not_served = VEX_DIR + _ppath(PARALLEL[3])
+        out, held, report, _ = _run_at(home, clock, _parallel_routes(**{bad_digest: (sha(b"other"), {}), not_served: 503}), 4)
+        assert (out.counts["published"], out.counts["quarantined"], out.counts["failed"]) == (3, 1, 1)
+        assert held[PARALLEL[1]] is None and held[PARALLEL[3]] is None
+        assert all(held[c] is not None for c in (PARALLEL[0], PARALLEL[2], PARALLEL[4]))
+        warned = [(e["message_code"], e["message_data"]["cve"]) for e in report.entries("warn")]
+        assert warned == [("CSAF_DOCUMENT_QUARANTINED", PARALLEL[1]), ("CSAF_DOCUMENT_SKIPPED", PARALLEL[3])], "in CVE order"
+        assert "does not match" in report.entries("warn")[0]["message_data"]["reason"]
+        assert report.entries("warn")[1]["message_data"]["status"] == 503
+
+    def test_a_refusal_stops_the_source_and_nothing_after_it_is_applied(self, home, clock) -> None:
+        refused = VEX_DIR + _ppath(PARALLEL[2])
+        out, held, report, opener = _run_at(home, clock, _parallel_routes(**{refused: 429}), 4)
+        assert not out.ok and "HTTP 429" in out.error
+        assert [c for c in PARALLEL if held[c] is not None] == list(PARALLEL[:2]), "the ones before it, in CVE order, only"
+        # Review round 1 (#96): no document is started once Amazon has refused; the ones already in flight finish and
+        # are counted with every other request, so the count is what was actually sent.
+        requested = [url for url, _ in opener.requests]
+        assert VEX_DIR + _ppath(PARALLEL[4]) not in requested, "the fifth document was started after the 429"
+        documents = [u for u in requested if u not in (METADATA_URL, VEX_DIR + "changes.csv")]  # those two: the feed's fetcher
+        assert report.progress()["counts"]["csaf_vex.http.requests"] == len(documents)
+
+    def test_an_undeclared_width_is_refused_naming_the_key_and_nothing_is_fetched(self, home, clock) -> None:
+        opener = FakeOpener(_parallel_routes())
+        ctx = _ctx(home, clock, opener, ids=PARALLEL)
+        ctx.csaf_max_concurrent_requests = None
+        with _store(home) as store:
+            out = source.refresh(ctx, store)
+        assert not out.ok and "csaf_vex_max_concurrent_requests" in out.error and opener.requests == []
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-17")
+def test_a_version_2_configuration_is_refused_until_the_width_is_declared() -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh.collector import VulnMosaicRefreshCollector as cls
+
+    from tap_cares.run_configuration import check_declaration, validation_errors
+
+    with pytest.raises(ValueError, match="csaf_vex_max_concurrent_requests"):
+        cls.CONFIG_MIGRATIONS[3]({"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"]})
+    declaration = check_declaration(cls)
+    base = {"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"]}
+    assert validation_errors(declaration, base), "required: nothing defaults it"
+    assert validation_errors(declaration, {**base, "csaf_vex_max_concurrent_requests": 0})
+    assert validation_errors(declaration, {**base, "csaf_vex_max_concurrent_requests": 1}) == []
+    assert validation_errors(declaration, {**base, "csaf_vex_max_concurrent_requests": 64}) == [], "no ceiling of our own"
+
+
+def test_a_document_starting_after_a_refusal_sends_no_request(home, clock) -> None:
+    """Review round 2 (#96): a worker that starts once the refusal is known sends nothing."""
+    import threading
+
+    from tap_plugin.vuln_mosaic.sources.csaf_vex import _fetch_one
+
+    opener = FakeOpener(_parallel_routes())
+    ctx = _ctx(home, clock, opener, ids=PARALLEL)
+    refused = threading.Event()
+    refused.set()
+    got = _fetch_one(ctx, csaf_settings_feed(), _ppath(PARALLEL[0]), refused)
+    assert (got.requests, got.error, opener.requests) == (0, None, [])
+
+
+def csaf_settings_feed():  # type: ignore[no-untyped-def]
+    return _settings().sources["csaf_vex"].feeds[0]

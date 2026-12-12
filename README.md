@@ -45,10 +45,16 @@ The refresh implements `run(self, ctx)` and reports only through the run report:
 
 ## Configuring the refresh
 
-`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The one setting is required:
+`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 3, and all three settings are required. Nothing defaults any of them:
 
 ```json
-{"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"]}
+{
+  "cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"],
+  "cvss_source_precedence": ["CNA", "CISA-ADP", "NVD"],
+  "csaf_vex_max_concurrent_requests": 4
+}
 ```
 
-These are the `cvss_source` values (matched exactly) whose CVSS score, vector and version the refresh replaces with the CVE record's primary metric when they differ. `[]` keeps the old fill-only behaviour. Grids upgraded from v0.8.x still hold the old `not_configurable` configuration and its schedule: that configuration is refused at run start, so disable or retarget the old schedule (spec, `req-vuln-mosaic-refresh`).
+- `csaf_vex_max_concurrent_requests` (v3, George Q59): how many CSAF VEX documents are fetched at once from one publisher. It's an integer of 1 or more, required even when `csaf_vex` is off. **Upgrading from v0.13.x:** every existing configuration is at version 2 and is refused at run start until it's re-saved at version 3 with this key.
+- `cvss_source_precedence` (v2): the order in which CVSS sources are preferred.
+- `cvss_overwrite_sources`: the `cvss_source` values (matched exactly) whose CVSS score, vector and version the refresh replaces with the CVE record's primary metric when they differ. `[]` keeps the old fill-only behaviour. Grids upgraded from v0.8.x still hold the old `not_configurable` configuration and its schedule: that configuration is refused at run start, so disable or retarget the old schedule (spec, `req-vuln-mosaic-refresh`).
