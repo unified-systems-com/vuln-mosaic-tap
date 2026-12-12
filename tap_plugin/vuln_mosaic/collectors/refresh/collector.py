@@ -90,12 +90,12 @@ STATEMENTS_BATCH_NAME = "vuln_mosaic statements"
 #: The run configuration's schema (req-vuln-mosaic-enrich-10). Only the grid-write policy lives here; the dataset and
 #: mirror settings stay in the operator settings file (settings.py), because the lookups and panels read them too.
 REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
-    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v2.json",
+    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v3.json",
     "title": "vuln_mosaic refresh",
     "description": "How the refresh writes what it holds onto the grid's vulnerability records.",
     "type": "object",
     "additionalProperties": False,
-    "required": ["cvss_overwrite_sources", "cvss_source_precedence"],
+    "required": ["cvss_overwrite_sources", "cvss_source_precedence", "csaf_vex_max_concurrent_requests"],
     "properties": {
         "cvss_source_precedence": {
             "type": "array",
@@ -108,6 +108,15 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
             "minItems": 1,
             "uniqueItems": True,
             "items": {"type": "string", "enum": list(CVSS_SOURCES)},
+        },
+        "csaf_vex_max_concurrent_requests": {
+            "type": "integer",
+            "title": "CSAF VEX concurrent requests",
+            "description": "How many CSAF VEX documents the refresh fetches at once from one publisher (each a document "
+            "and its .sha512). 1 is one at a time. Every document is still checked against its digest, and results are "
+            "applied in CVE order whatever finishes first. Required even when the csaf_vex source is off: nothing "
+            "defaults it (George, Q59).",
+            "minimum": 1,
         },
         "cvss_overwrite_sources": {
             "type": "array",
@@ -138,6 +147,15 @@ def _require_precedence(settings: dict[str, Any]) -> dict[str, Any]:
     raise ValueError("declare cvss_source_precedence (an ordered list of CNA, CISA-ADP and NVD); version 2 has no default for it")
 
 
+def _require_csaf_concurrency(settings: dict[str, Any]) -> dict[str, Any]:
+    """Step 2->3: version 3 adds ``csaf_vex_max_concurrent_requests``, which nothing may default (George, Q59, 2026-12-12;
+    explicit over silent, Q85c). A version 2 configuration is refused until an operator declares it and saves it at 3."""
+    raise ValueError(
+        "declare csaf_vex_max_concurrent_requests (an integer, 1 or more: how many CSAF VEX documents are fetched at once); "
+        "version 3 has no default for it"
+    )
+
+
 def precedence_problem(settings: dict[str, Any]) -> str | None:
     """The sentence refusing a configuration whose precedence and overwrite list disagree, or None (`-14`)."""
     conflicts = precedence_conflicts(settings["cvss_source_precedence"], settings["cvss_overwrite_sources"])
@@ -152,9 +170,9 @@ class VulnMosaicRefreshCollector(CollectorBase):
     # configurable collector's configurations are an operator's (req-tap-cares-runconfig-seed-guard-2): the editor,
     # the API or a boot profile `configurations` entry, never this plugin's seed. The dataset and mirror settings
     # stay in the operator settings file.
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 2
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 3
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = REFRESH_CONFIG_SCHEMA
-    CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {2: _require_precedence}
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {2: _require_precedence, 3: _require_csaf_concurrency}
     # One run at a time (req-tap-cares-runconfig-concurrency-1): overlapping runs would race the same
     # grid writes, whichever configuration each runs.
     OVERLAP_WITHIN_CONFIGURATION = False
@@ -198,8 +216,12 @@ class VulnMosaicRefreshCollector(CollectorBase):
         sources = tuple(self.config.settings["cvss_overwrite_sources"])  # required by the schema
         precedence = tuple(self.config.settings["cvss_source_precedence"])  # required by the schema (v2)
         writer = functools.partial(enrich_grid, overwrite_sources=sources, precedence=precedence, progress=progress)
+        concurrency = int(self.config.settings["csaf_vex_max_concurrent_requests"])  # required by the schema (v3)
         try:
-            report = run_refresh(settings=settings, grid_reader=read_grid_ids, grid_writer=writer, progress=progress)
+            report = run_refresh(
+                settings=settings, grid_reader=read_grid_ids, grid_writer=writer, progress=progress,
+                csaf_max_concurrent_requests=concurrency,
+            )
         except LockBusy:
             summary = "Another refresh holds the writer lock; this run did nothing."
             ctx.report.set_summary(summary)

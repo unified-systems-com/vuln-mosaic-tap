@@ -16,12 +16,21 @@ Per feed and run (design vuln-mosaic-tap#74; George via atc2, Q33a/b, Q35, Q36a,
 Each feed reads its listed documents first, then runs the absence pass over the held CVEs it leaves out; every
 step, document and skip is reported as it happens (req-vuln-mosaic-refresh-progress).
 
-One request at a time, with no pacing or cap (Q35a, Q35b). A 403 or 429 stops the source for the run. A document
+Listed documents are fetched N at a time, N being the run configuration's ``csaf_vex_max_concurrent_requests`` (George,
+Q59, 2026-12-12; required, no default, no ceiling of the plugin's own), and applied in CVE order whatever finishes
+first, so results, counts and messages are the same at any N. No pacing (Q35a, Q35b). A 403 or 429 stops the source for the run. A document
 that fails its digest or cannot be read whole is quarantined and the held copy kept, so a failure never reads as a
 withdrawal. The OpenPGP signature is not checked yet (Q33c, vuln-mosaic-tap#75). Off by default.
 """
 
 from __future__ import annotations
+
+import time
+from collections import deque
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
 
 from tap_plugin.vuln_mosaic.csaf import (
     Publisher,
@@ -114,6 +123,14 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
     if ctx.settings.mirror.get(SOURCE):
         outcome.ok, outcome.error = False, "a CSAF mirror import is not implemented"
         return outcome
+    if ctx.csaf_max_concurrent_requests is None or ctx.csaf_max_concurrent_requests < 1:
+        # Explicit over silent (Q85c): no number is picked for the operator; nothing is fetched.
+        outcome.ok = False
+        outcome.error = (
+            "csaf_vex_max_concurrent_requests is not set: declare it in the run configuration (an integer, 1 or more), "
+            "or pass --csaf-max-concurrent-requests to the command; nothing was fetched"
+        )
+        return outcome
     ids = sorted({i for i in ctx.grid_ids if _is_cve(i)})
     counts = {
         "published": 0,
@@ -192,6 +209,7 @@ def _refresh_feed(
         {"feed": feed.name, "listed": len(changes), "grid_listed": len(listed), "grid_unlisted": len(ids) - len(listed)},
     )
     unlisted: list[str] = []
+    planned: list[tuple[str, str, Any]] = []  # (cve_id, store key, change), in CVE order
     for cve_id in ids:
         key = record_id(feed, cve_id)
         change = changes.get(cve_id)
@@ -205,23 +223,25 @@ def _refresh_feed(
         if held is not None and held.state == PUBLISHED and held.date_updated == change.changed_at:
             _bump(ctx, counts, "unchanged")
             continue
-        url = feed.vex_directory_url + change.path
-        try:
-            raw = _get(fetcher, url)
-            digest = _get(fetcher, url + ".sha512", SHA512_BYTES)
-        except FetchError as exc:  # listed but not served: a failure, never an absence
+        planned.append((cve_id, key, change))
+    for (cve_id, key, change), got in zip(planned, _fetch_documents(ctx, feed, [c.path for _, _, c in planned]), strict=True):
+        _account(progress, got)
+        if isinstance(got.error, Refused):
+            raise got.error  # 403/429: the source stops for the run, as before; nothing after it is applied
+        if got.error is not None:  # listed but not served: a failure, never an absence
+            exc = got.error
             _bump(ctx, counts, "failed")
             _note(outcome, f"{cve_id}: {exc}")
             progress.warn(
                 _SITE_DOCUMENT_FAILED, "CSAF_DOCUMENT_SKIPPED",
                 f"{feed.name}: {cve_id}: listed but not fetched; the held copy is kept: {exc}"[:500],
-                {"feed": feed.name, "cve": cve_id, "reason": str(exc)[:300], "status": exc.status},
+                {"feed": feed.name, "cve": cve_id, "reason": str(exc)[:300], "status": getattr(exc, "status", None)},
             )
             continue
         progress.add(f"{SOURCE}.documents_fetched")
         try:
-            check_integrity(raw, digest)
-            parse_document(raw, cve_id, publisher, feed.product_mapper)
+            check_integrity(got.raw, got.digest)
+            parse_document(got.raw, cve_id, publisher, feed.product_mapper)
         except IntegrityError as exc:
             with store.transaction():
                 store.quarantine(key, str(exc))
@@ -234,7 +254,7 @@ def _refresh_feed(
             )
             continue
         with store.transaction():
-            store.put(key, PUBLISHED, change.changed_at, raw)
+            store.put(key, PUBLISHED, change.changed_at, got.raw)
             store.set_meta(path_key(feed, cve_id), change.path)
         _bump(ctx, counts, "published")
     progress.info(
@@ -244,6 +264,83 @@ def _refresh_feed(
     )
     for cve_id in unlisted:
         _unlisted(ctx, fetcher, store, feed, cve_id, store.get(record_id(feed, cve_id)), counts, outcome)
+
+
+@dataclass
+class _Fetched:
+    """One document and its digest as a worker fetched them, or the error that stopped it, with what it cost."""
+
+    raw: bytes = b""
+    digest: bytes = b""
+    error: Exception | None = None
+    requests: int = 0
+    failed: int = 0
+    received: int = 0
+    ms: int = 0
+
+
+def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str) -> _Fetched:
+    """A worker's fetch of one document and its .sha512. Network only: the store, the report and the progress are
+    touched on the run's own thread, from the result."""
+    fetcher = ctx.fetcher_factory(feed.hosts)
+    try:
+        fetcher.progress = None  # counted on the run's thread by _account, never from a worker
+    except AttributeError:  # a test double
+        pass
+    out, started = _Fetched(), time.monotonic()
+    url = feed.vex_directory_url + path
+    try:
+        out.requests += 1
+        out.raw = _get(fetcher, url)
+        out.requests += 1
+        out.digest = _get(fetcher, url + ".sha512", SHA512_BYTES)
+    except (FetchError, Refused) as exc:
+        out.error, out.failed = exc, 1
+    out.received = len(out.raw) + len(out.digest)
+    out.ms = max(0, int((time.monotonic() - started) * 1000))
+    return out
+
+
+def _fetch_documents(ctx: RunContext, feed: CsafFeed, paths: list[str]) -> Iterator[_Fetched]:
+    """Each path's fetch, yielded in the order given, with up to ``csaf_max_concurrent_requests`` in flight: a sliding
+    window, so a new fetch starts as each result is taken, and nothing beyond the window is held."""
+    width = ctx.csaf_max_concurrent_requests
+    if width is None or width < 1:
+        raise ConcurrencyUndeclared(
+            "csaf_vex_max_concurrent_requests is not set: the run configuration declares it (George, Q59); nothing defaults it"
+        )
+    if not paths:
+        return
+    pool = ThreadPoolExecutor(max_workers=width, thread_name_prefix="csaf-vex-fetch")
+    window: deque[Future[_Fetched]] = deque()
+    pending = iter(paths)
+    try:
+        for path in pending:
+            window.append(pool.submit(_fetch_one, ctx, feed, path))
+            if len(window) >= width:
+                break
+        while window:
+            got = window.popleft().result()
+            nxt = next(pending, None)
+            if nxt is not None:
+                window.append(pool.submit(_fetch_one, ctx, feed, nxt))
+            yield got
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _account(progress: Any, got: _Fetched) -> None:
+    """A worker's HTTP costs, counted on the run's thread under the same names Fetcher uses."""
+    progress.add(f"{SOURCE}.http.requests", got.requests)
+    if got.failed:
+        progress.add(f"{SOURCE}.http.failed", got.failed)
+    if got.received:
+        progress.add(f"{SOURCE}.http.bytes", got.received)
+    progress.add(f"{SOURCE}.http.ms", got.ms)
+
+
+class ConcurrencyUndeclared(RuntimeError):
+    """The run gave no csaf_vex_max_concurrent_requests: the source refuses to pick one."""
 
 
 def _unlisted(

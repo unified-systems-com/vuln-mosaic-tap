@@ -80,7 +80,10 @@ class RunContext:
     fetcher_factory: Callable[[frozenset[str]], Fetcher]
     git_factory: Callable[..., Git]  # (repo, home, remote=None); remote None is cvelistV5
     grid_ids: tuple[str, ...] = ()  # vulnerability ids read from the grid for this run (req-vuln-mosaic-wanted-7)
-    progress: Progress = field(default_factory=Progress)  # what the run says while it runs (req-vuln-mosaic-refresh-progress)
+    progress: Progress = field(default_factory=Progress)
+    # The run configuration's csaf_vex_max_concurrent_requests (George, Q59). None when no configuration stated it (a
+    # bare call): the csaf_vex source then refuses to run rather than pick a number.
+    csaf_max_concurrent_requests: int | None = None  # what the run says while it runs (req-vuln-mosaic-refresh-progress)
 
 
 @dataclass

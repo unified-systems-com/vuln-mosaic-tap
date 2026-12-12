@@ -148,7 +148,7 @@ class TestPrecedenceAgreesWithOverwrite:
         from tap_cares.tests.fakes import fake_config
 
         monkeypatch.setattr(mod, "run_refresh", lambda **kw: pytest.fail("ran"))
-        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA", "CISA-ADP"]})
+        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA", "CISA-ADP"], "csaf_vex_max_concurrent_requests": 1})
         ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
         with pytest.raises(mod.PrecedenceRefusedError, match="CNA is ranked over CISA-ADP, but CISA-ADP is not in cvss_overwrite_sources"):
             mod.VulnMosaicRefreshCollector(config).run(ctx)
@@ -160,7 +160,7 @@ class TestPrecedenceAgreesWithOverwrite:
 
         from tap_cares.tests.fakes import fake_config
 
-        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["NVD", "CNA"]})
+        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["NVD", "CNA"], "csaf_vex_max_concurrent_requests": 1})
         result = mod.VulnMosaicRefreshCollector.self_test(config)
         failed = [c for c in result.checks if c.code == "PRECEDENCE_DISAGREES_WITH_OVERWRITE"]
         assert failed and "NVD is ranked over CNA" in failed[0].message
@@ -327,7 +327,7 @@ class TestTheCollectorSubmitsOnce:
 
         report = RunReport(enrich=enrich)
         monkeypatch.setattr(mod, "run_refresh", lambda **kw: replay(report, kw))
-        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"]})
+        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1})
         ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
         submitted: list = []
         monkeypatch.setattr(ctx, "submit_grift", lambda doc, **kw: submitted.append((doc, kw)) or SimpleNamespace(errors=list(errors)))

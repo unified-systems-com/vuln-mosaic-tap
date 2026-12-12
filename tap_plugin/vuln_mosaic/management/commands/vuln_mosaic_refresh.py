@@ -18,9 +18,18 @@ from tap_plugins import PluginDataDirectoryError
 class Command(BaseCommand):
     help = "Refresh every enabled vuln_mosaic source once and print each source's outcome."
 
+    def add_arguments(self, parser) -> None:  # type: ignore[no-untyped-def]
+        parser.add_argument(
+            "--csaf-max-concurrent-requests", type=int, default=None, dest="csaf",
+            help="CSAF VEX documents fetched at once (1 or more). Required when the csaf_vex source is enabled: "
+            "the scheduled collector takes it from its run configuration, and nothing defaults it.",
+        )
+
     def handle(self, *args, **options) -> None:  # type: ignore[no-untyped-def]
+        if options["csaf"] is not None and options["csaf"] < 1:
+            raise CommandError("--csaf-max-concurrent-requests must be 1 or more")
         try:
-            report = run_refresh()
+            report = run_refresh(csaf_max_concurrent_requests=options["csaf"])
         except PluginDataDirectoryError as exc:
             raise CommandError(f"the plugin data directory is not available: {exc}") from None
         except SettingsError as exc:

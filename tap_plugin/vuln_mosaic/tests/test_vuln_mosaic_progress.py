@@ -127,7 +127,7 @@ def test_counts_move_while_the_source_runs(home, clock) -> None:
     routes[SECOND_URL] = (doc(SECOND), {})
     routes[SECOND_URL + ".sha512"] = (sha(doc(SECOND)), {})
     report, snapshots = _report()
-    ctx = make_context(home, None, clock, _settings(), fetcher_for(FakeOpener(routes)))
+    ctx = dataclasses.replace(make_context(home, None, clock, _settings(), fetcher_for(FakeOpener(routes))), csaf_max_concurrent_requests=1)
     ctx = _with(dataclasses.replace(ctx, grid_ids=(CVE, SECOND)), report)
     with _store(home) as store:
         out = source.refresh(refresh_mod._labelled(ctx, "csaf_vex"), store)
@@ -163,7 +163,7 @@ def test_a_run_that_stops_early_finishes_every_declared_scope() -> None:
 class TestWarnings:
     def _csaf(self, home, clock, routes, ids=(CVE,)):  # type: ignore[no-untyped-def]
         report, _ = _report()
-        ctx = _with(dataclasses.replace(make_context(home, None, clock, _settings(), fetcher_for(FakeOpener(routes))), grid_ids=tuple(ids)), report)
+        ctx = _with(dataclasses.replace(dataclasses.replace(make_context(home, None, clock, _settings(), fetcher_for(FakeOpener(routes))), csaf_max_concurrent_requests=1), grid_ids=tuple(ids)), report)
         with _store(home) as store:
             source.refresh(ctx, store)
         return report

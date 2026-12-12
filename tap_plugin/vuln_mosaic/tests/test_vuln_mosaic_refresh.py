@@ -142,7 +142,7 @@ def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwri
         (home / "settings.json").write_text(json.dumps(settings))
     seen: dict = {}
     monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or replay(report, kw)))
-    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence)})
+    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence), "csaf_vex_max_concurrent_requests": 1})
     # No run behind this context: the collector is driven directly, with no CollectionJob (tap#1737).
     ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
     raised = False
@@ -312,8 +312,8 @@ def test_the_collector_is_configurable_and_the_list_is_required() -> None:
     from tap_cares.run_configuration import check_declaration, validation_errors
 
     declaration = check_declaration(cls)
-    assert declaration.configurable and declaration.schema_version == 2
-    order = {"cvss_source_precedence": ["CNA"]}
+    assert declaration.configurable and declaration.schema_version == 3
+    order = {"cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1}
     assert validation_errors(declaration, {"cvss_overwrite_sources": [], **order}) == []
     assert validation_errors(declaration, {"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"], **order}) == []
     for bad in ({}, {"cvss_overwrite_sources": ["CNA", "CNA"], **order}, {"cvss_overwrite_sources": [""], **order}, {"cvss_overwrite_sources": "CNA", **order}, {"cvss_overwrite_sources": [], "other": 1, **order}):

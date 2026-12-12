@@ -48,11 +48,11 @@ def test_refresh_command_prints_outcomes_and_fails_when_not_clean(home, monkeypa
     from tap_plugin.vuln_mosaic.outcome import RunReport, SourceOutcome
 
     clean = RunReport(outcomes=[SourceOutcome("kev", stale=False, source_version="1")])
-    monkeypatch.setattr(mod, "run_refresh", lambda: clean)
+    monkeypatch.setattr(mod, "run_refresh", lambda **_: clean)
     call_command("vuln_mosaic_refresh")
     assert "kev: ok" in capsys.readouterr().out
     bad = RunReport(outcomes=[SourceOutcome("kev", ok=False, error="boom")])
-    monkeypatch.setattr(mod, "run_refresh", lambda: bad)
+    monkeypatch.setattr(mod, "run_refresh", lambda **_: bad)
     with pytest.raises(CommandError, match="failed: kev"):
         call_command("vuln_mosaic_refresh")
 
