@@ -34,7 +34,7 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/vuln-mosaic-tap",
-          "rev": "v0.13.1"
+          "rev": "v0.13.2"
         }
       }
     ]

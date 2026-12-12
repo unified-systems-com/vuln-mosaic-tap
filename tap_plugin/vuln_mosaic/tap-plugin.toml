@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.13.1" # x-release-please-version
+plugin_version = "0.13.2" # x-release-please-version
 requires_tap = ">=0.7.1"  # the fleet floor (tap#1760): the whole-file sources stage through core's data_dir_stage (req-tap-plugin-datadir-staging, tap#1857/#1861), and boot records carry the identity block (tap#1759); 0.6.4 brought run(self, ctx) and the run report (tap#1459), and 0.6.0 reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
@@ -48,7 +48,7 @@ status = "compatible"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (compliance_core, computing_core) + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "0f12597b39986b035e4bce4fbf8df33999671c73492d8b38054a5a39f2abe561"
+sha256 = "1b9bd8eca21a780840c55b0b85c489571f64842a30b99042ba561da2b975bfb1"
 
 # No seeded data. The refresh collector is configurable (req-vuln-mosaic-enrich-10), so its configurations and
 # the schedules that target them are an operator's (req-tap-cares-runconfig-seed-guard-2), never this plugin's.
