@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.14.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.13.2...v0.14.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* every existing refresh run configuration is at version 2 and is refused at run start until it is re-saved at version 3 with csaf_vex_max_concurrent_requests.
+
+### Features
+
+* fetch CSAF VEX documents N at a time, N a required run-configuration setting (Q59) ([169337b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/169337b3d1ebf74b8bf3f2fbd5a2fa462532c5ed))
+
+
+### Bug Fixes
+
+* a CSAF fetch that starts after a refusal sends nothing; always shut the pool down (review round 2) ([8fb36de](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8fb36de898940bea9377aee00c3e43675c43273e))
+* prefetch up to 1,000 object ids per fetch (Q58a) ([986d522](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/986d522ea4ff63724167c670c1e4a30c98fd01a8))
+* prefetch up to 1,000 object ids per fetch (Q58a) ([ebad4e3](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ebad4e32bdfc7366363dff492746c0ee3c7e5fb9))
+* start no new CSAF fetch after a refusal, and count every request made (review round 1) ([9a339e2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/9a339e2e28137c3efdf586a2a70fc94564e9f978))
+
 ## [0.13.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.13.1...v0.13.2) (2026-12-12)
 
 
