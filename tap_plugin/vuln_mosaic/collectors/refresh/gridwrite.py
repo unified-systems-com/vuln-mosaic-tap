@@ -19,6 +19,7 @@ from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, facts_for, plan_patch
 from tap_plugin.vuln_mosaic.ids import validate_vuln_id
 from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
+from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, Progress
 from tap_plugin.vuln_mosaic.settings import Settings
 
 PAGE = 500  # nodes per read: each carries every enrichable field
@@ -33,6 +34,30 @@ BATCH_DESCRIPTION = "Filled unobserved vulnerability facts from the local copies
 
 Execute = Callable[..., dict[str, Any]]
 
+# Call-site tokens for this module's messages (unique within the file).
+_SITE_TYPE_UNREADABLE = "24e3"
+_SITE_BATCH_RETRIED = "7d00"
+_SITE_NODE_REFUSED = "c195"
+_SITE_LISTS_DEFERRED = "4674"
+_SITE_RATING_DUPLICATE = "4d1d"
+_SITE_HELD_RATINGS_UNREAD = "1d50"
+_SITE_ALAS_UNPLANNED = "bf5b"
+_SITE_CSAF_UNPLANNED = "c252"
+_SITE_CSAF_SKIPPED_UNWRITABLE = "df3d"
+_SITE_CSAF_SKIPPED_NO_VULN = "fbad"
+_SITE_BUDGET_REACHED = "efb6"
+_SITE_NO_TYPE_READABLE = "a66a"
+
+
+def _problem(
+    out: EnrichResult, progress: Progress, site: str, code: str, text: str, *, keep: bool = True, capped: bool = False
+) -> None:
+    """A problem is warned as it happens, with its reason, and kept on the result for the run's summary; a per-node
+    problem (``capped``) is kept only while the result holds fewer than 20, as before. Every one is warned."""
+    if keep and not (capped and len(out.problems) >= 20):
+        out.problems.append(text)
+    progress.warn(site, code, text)
+
 
 def _query(entity_type: str, limit: int) -> str:
     # The slug is schema-checked in settings; it is query text, not a command.
@@ -44,10 +69,11 @@ def _query(entity_type: str, limit: int) -> str:
     )
 
 
-def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult) -> Iterator[dict[str, Any]]:
+def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult, progress: Progress | None = None) -> Iterator[dict[str, Any]]:
     """Nodes of the configured types, one page in memory at a time. A type that cannot be read is named.
 
     When no configured type can be read at all, the write phase has nothing to work on and is marked ``raised``."""
+    progress = progress or Progress()
     scanned = 0
     unreadable = 0
     for entity_type in settings.grid.vulnerability_types:
@@ -56,6 +82,7 @@ def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult) -> Itera
             while scanned < MAX_ROWS:
                 rows = execute(_query(entity_type, PAGE), {"after": after}).get("rows") or []
                 scanned += len(rows)
+                progress.set("grid_write.nodes_read", scanned)
                 for row in rows:
                     if isinstance(row, dict) and isinstance(row.get("eid"), str) and isinstance(row.get("vuln_id"), str):
                         row["type"] = entity_type
@@ -66,7 +93,7 @@ def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult) -> Itera
                 after = last
         except Exception as exc:
             unreadable += 1
-            out.problems.append(f"grid write: {entity_type}: {type(exc).__name__}: {str(exc)[:160]}")
+            _problem(out, progress, _SITE_TYPE_UNREADABLE, "GRID_TYPE_UNREADABLE", f"grid write: {entity_type}: {type(exc).__name__}: {str(exc)[:160]}")
     if settings.grid.vulnerability_types and unreadable == len(settings.grid.vulnerability_types):
         out.raised = True
 
@@ -92,7 +119,7 @@ def _batch_label() -> dict[str, str]:
     return {"batch_name": BATCH_NAME, "batch_description": BATCH_DESCRIPTION}
 
 
-def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., Any], out: EnrichResult) -> None:
+def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., Any], out: EnrichResult, progress: Progress) -> None:
     from tap_grid.service_types import WriteOperation
 
     if out.lists_deferred:  # this grid already refused a list patch in this run: do not provoke it again per node
@@ -110,10 +137,18 @@ def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., An
     if result.success:
         out.patched += len(chunk)
         out.fields += sum(len(patch) for _, _, patch in chunk)
+        progress.set("nodes_patched", out.patched)
+        progress.set("fields_written", out.fields)
         return
     if len(chunk) > 1:  # one refused patch rolls its batch back: retry the nodes one at a time
+        progress.add("grid_write.batches_retried")
+        _problem(
+            out, progress, _SITE_BATCH_RETRIED, "GRID_BATCH_RETRIED",
+            f"grid write: a batch of {len(chunk)} patches was refused ({_error_text(result)}); retrying them one at a time",
+            keep=False,
+        )
         for single in chunk:
-            _write([single], batch, out)
+            _write([single], batch, out, progress)
         return
     eid, version, patch = chunk[0]
     text = _error_text(result.results[0] if result.results else result)
@@ -121,14 +156,14 @@ def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., An
         # The refused patch rolled back, so the node is as read: write what the grid can take.
         out.lists_deferred += 1
         if LIST_NOTE not in out.problems:
-            out.problems.append(LIST_NOTE)
+            _problem(out, progress, _SITE_LISTS_DEFERRED, "GRID_LISTS_DEFERRED", LIST_NOTE)
         rest = {k: v for k, v in patch.items() if k not in LIST_FIELDS}
         if rest:
-            _write([(eid, version, rest)], batch, out)
+            _write([(eid, version, rest)], batch, out, progress)
         return
     out.failed += 1
-    if len(out.problems) < 20:
-        out.problems.append(f"grid write: node {eid}: {text}")
+    progress.set("nodes_refused", out.failed)
+    _problem(out, progress, _SITE_NODE_REFUSED, "GRID_NODE_REFUSED", f"grid write: node {eid}: {text}", capped=True)
 
 
 _RATING_FIELDS = ("source_key", "issuer", "rating", "scale", "cvss_score", "cvss_vector", "cvss_version")
@@ -159,7 +194,7 @@ def held_cna_ratings(execute: Execute) -> dict[str, dict[str, Any]]:
     return held
 
 
-def _add_rating(rating: rating_nodes.Rating, out: EnrichResult) -> None:
+def _add_rating(rating: rating_nodes.Rating, out: EnrichResult, progress: Progress | None = None) -> None:
     node, edge = rating_nodes.envelopes(rating, f"rating{len(out.grift_nodes)}")
     out.grift_nodes.append(node)
     out.grift_edges.append(edge)
@@ -167,21 +202,27 @@ def _add_rating(rating: rating_nodes.Rating, out: EnrichResult) -> None:
         out.ratings_current += 1
     else:
         out.ratings_withdrawn += 1
+    if progress is not None:
+        progress.set("ratings_current", out.ratings_current)
+        progress.set("ratings_withdrawn", out.ratings_withdrawn)
 
 
-def _cna_ratings(cve_id: str, found: Facts, out: EnrichResult, emitted: set[str]) -> None:
+def _cna_ratings(cve_id: str, found: Facts, out: EnrichResult, emitted: set[str], progress: Progress) -> None:
     for cna in found.ratings or ():
         rating = rating_nodes.Rating(rating_nodes.cna_key(cna.org_id, cve_id, cna.scale), cve_id, cna.issuer, cna.rating, cna.scale)
         if rating.source_key in emitted:
             # Two different words on one scale for one CVE: one node per key, so the first is kept, and said.
-            if len(out.problems) < 20:
-                out.problems.append(f"ratings: {cve_id}: the CNA gives more than one rating on scale {cna.scale!r}; the first is kept, {cna.rating!r} is not")
+            _problem(
+                out, progress, _SITE_RATING_DUPLICATE, "RATING_SKIPPED_DUPLICATE",
+                f"ratings: {cve_id}: the CNA gives more than one rating on scale {cna.scale!r}; the first is kept, {cna.rating!r} is not",
+                capped=True,
+            )
             continue
         emitted.add(rating.source_key)
-        _add_rating(rating, out)
+        _add_rating(rating, out, progress)
 
 
-def _withdraw(held: dict[str, dict[str, Any]], read: set[str], emitted: set[str], out: EnrichResult) -> None:
+def _withdraw(held: dict[str, dict[str, Any]], read: set[str], emitted: set[str], out: EnrichResult, progress: Progress) -> None:
     """Re-send, withdrawn, each held CNA rating whose CVE record was read this run and no longer carries it."""
     for key, row in sorted(held.items()):
         cve_id = rating_nodes.cve_of(key)
@@ -196,6 +237,7 @@ def _withdraw(held: dict[str, dict[str, Any]], read: set[str], emitted: set[str]
                 cvss_vector=row.get("cvss_vector"), cvss_version=row.get("cvss_version"),
             ),
             out,
+            progress,
         )
 
 
@@ -208,6 +250,7 @@ def enrich_grid(
     facts: Callable[..., Facts] = facts_for,
     overwrite_sources: Collection[str],
     precedence: Sequence[str],
+    progress: Progress | None = None,
 ) -> EnrichResult:
     """Fill unobserved facts on existing vulnerability nodes, and replace a CVSS group whose source is one of
     ``overwrite_sources`` (the run configuration's, required: empty is fill-only), choosing ours by ``precedence``
@@ -216,14 +259,16 @@ def enrich_grid(
         from tap_grid.gryphon import execute_gryphon_raw as execute
     if batch is None:
         from tap_grid.services import write_batch as batch
+    progress = progress or Progress()
     out = EnrichResult()
+    progress.begin(GRID_ENRICH, "Filling facts on the grid's vulnerability nodes.")
     budget = settings.grid.max_nodes_per_run
     attempt_cap = budget * 5  # nodes the grid keeps refusing must not make a run try the whole grid
     attempted = 0
     chunk: list[tuple[str, int, dict[str, Any]]] = []
     emitted: set[str] = set()
     read: set[str] = set()  # CVEs whose record was read this run (found or rejected): their withdrawals are known
-    for node in iter_nodes(settings, execute, out):
+    for node in iter_nodes(settings, execute, out, progress):
         try:
             validate_vuln_id(node["vuln_id"])
         except ValueError:
@@ -232,7 +277,7 @@ def enrich_grid(
         # compliance_core is a declared dependency (>= 0.9.5), so the rating type is always installed.
         if node["type"] == rating_nodes.VULNERABILITY_TYPE and found.record_state in (FOUND, REJECTED):
             read.add(node["vuln_id"])
-            _cna_ratings(node["vuln_id"], found, out, emitted)
+            _cna_ratings(node["vuln_id"], found, out, emitted, progress)
         patch = plan_patch(
             {name: node.get(name) for name in FIELDS},
             found.values,
@@ -240,6 +285,7 @@ def enrich_grid(
         )
         if not patch:
             out.unchanged += 1
+            progress.set("nodes_unchanged", out.unchanged)
             continue
         if out.lists_deferred and patch.keys() <= LIST_FIELDS:
             out.lists_deferred += 1  # only a list fact, and this grid has refused lists this run: not an attempt
@@ -251,51 +297,77 @@ def enrich_grid(
         chunk.append((node["eid"], version, patch))
         attempted += 1
         if len(chunk) >= CHUNK or out.patched + len(chunk) >= budget:
-            _write(chunk, batch, out)
+            _write(chunk, batch, out, progress)
             chunk = []
         if out.patched >= budget or attempted >= attempt_cap:
             out.stopped_early = True
+            progress.warn(
+                _SITE_BUDGET_REACHED, "GRID_WRITE_STOPPED_EARLY",
+                f"grid write: stopped at {out.patched} patched of {attempted} attempted (max_nodes_per_run {budget}); "
+                "the rest wait for the next run",
+            )
             break
     if chunk:
-        _write(chunk, batch, out)
+        _write(chunk, batch, out, progress)
     if read:
         try:
-            _withdraw(held_cna_ratings(execute), read, emitted, out)
+            _withdraw(held_cna_ratings(execute), read, emitted, out, progress)
         except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
-            out.problems.append(f"ratings: the held ratings could not be read, none was withdrawn: {type(exc).__name__}: {str(exc)[:160]}")
-    _retire_alas(execute, out)
-    _add_csaf_vex(settings, home, execute, out)
+            _problem(
+                out, progress, _SITE_HELD_RATINGS_UNREAD, "RATINGS_WITHDRAWAL_SKIPPED",
+                f"ratings: the held ratings could not be read, none was withdrawn: {type(exc).__name__}: {str(exc)[:160]}",
+            )
+    if out.raised:
+        progress.error(
+            _SITE_NO_TYPE_READABLE, "GRID_WRITE_FAILED",
+            "Enriching the vulnerability nodes failed outright: no configured vulnerability type could be read.",
+        )
+    if out.broken:
+        progress.end(GRID_ENRICH, FAILED, reason="grid_write_failed")
+    else:
+        progress.end(GRID_ENRICH, COMPLETE)
+    _retire_alas(execute, out, progress)
+    _add_csaf_vex(settings, home, execute, out, progress)
     return out
 
 
-def _retire_alas(execute: Execute, out: EnrichResult) -> None:
+def _retire_alas(execute: Execute, out: EnrichResult, progress: Progress) -> None:
     """Withdraw every claim the removed ``alas`` source left current (Q51b, req-vuln-mosaic-csaf-vex-9), whatever
     sources are enabled: no source restates them any more. A failed read withdraws nothing and names why."""
     from tap_plugin.vuln_mosaic.vex import retire_alas_from_grid
 
+    progress.begin(RETIRE_ALAS, "Withdrawing the claims the removed alas source left current.")
     try:
         plan = retire_alas_from_grid(execute)
     except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
-        out.problems.append(f"alas retirement: nothing was withdrawn: {type(exc).__name__}: {str(exc)[:160]}")
+        _problem(out, progress, _SITE_ALAS_UNPLANNED, "ALAS_RETIREMENT_SKIPPED", f"alas retirement: nothing was withdrawn: {type(exc).__name__}: {str(exc)[:160]}")
         out.alas_retirement_not_planned = True
+        progress.end(RETIRE_ALAS, FAILED, reason="alas_retirement_not_planned")
         return
     out.grift_nodes.extend(plan.envelopes)  # nodes only: a withdrawal re-sends no edge
     out.vex_withdrawn += plan.withdrawn
     out.ratings_withdrawn += plan.ratings_withdrawn
+    progress.set("alas.statements_withdrawn", plan.withdrawn)
+    progress.set("alas.ratings_withdrawn", plan.ratings_withdrawn)
+    progress.set("vex_withdrawn", out.vex_withdrawn)
+    progress.set("ratings_withdrawn", out.ratings_withdrawn)
+    progress.end(RETIRE_ALAS, COMPLETE)
 
 
-def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichResult) -> None:
+def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichResult, progress: Progress) -> None:
     """The CSAF feeds' statements and ratings (req-vuln-mosaic-csaf-vex-6), all or nothing: a plan that cannot be
     made adds nothing and names why, and everything else still lands."""
     if not settings.sources["csaf_vex"].enabled:
         return
     from tap_plugin.vuln_mosaic.vex_csaf import plan_from_store
 
+    progress.begin(CSAF_PLAN, "Building the CSAF statements and ratings, and the withdrawals of claims no longer made.")
     try:
-        plan = plan_from_store(home, settings, execute)
+        plan = plan_from_store(home, settings, execute, progress)
     except Exception as exc:  # unread means unknown: nothing is written or withdrawn on a guess
-        out.problems.append(f"csaf_vex: no statement or rating was written: {type(exc).__name__}: {str(exc)[:160]}")
+        _problem(out, progress, _SITE_CSAF_UNPLANNED, "CSAF_PLAN_SKIPPED", f"csaf_vex: no statement or rating was written: {type(exc).__name__}: {str(exc)[:160]}")
         out.csaf_vex_not_planned = True
+        progress.end(CSAF_PLAN, FAILED, reason="csaf_vex_not_planned")
         return
     for envelope in plan.envelopes:
         (out.grift_edges if envelope["entity"]["entity_type"] == "edge" else out.grift_nodes).append(envelope)
@@ -303,7 +375,21 @@ def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichR
     out.vex_withdrawn += plan.withdrawn
     out.ratings_current += plan.ratings_current
     out.ratings_withdrawn += plan.ratings_withdrawn
+    for label, value in (
+        ("vex_current", out.vex_current),
+        ("vex_withdrawn", out.vex_withdrawn),
+        ("ratings_current", out.ratings_current),
+        ("ratings_withdrawn", out.ratings_withdrawn),
+    ):
+        progress.set(label, value)
     if plan.skipped_unwritable:
-        out.problems.append(f"csaf_vex: {plan.skipped_unwritable} statement(s) skipped: a package name or status longer than the types hold")
+        _problem(
+            out, progress, _SITE_CSAF_SKIPPED_UNWRITABLE, "CSAF_STATEMENTS_SKIPPED",
+            f"csaf_vex: {plan.skipped_unwritable} statement(s) skipped: a package name or status longer than the types hold",
+        )
     if plan.skipped_no_vulnerability:
-        out.problems.append(f"csaf_vex: {plan.skipped_no_vulnerability} statement(s) skipped: their CVE has no compliance_vulnerability node")
+        _problem(
+            out, progress, _SITE_CSAF_SKIPPED_NO_VULN, "CSAF_STATEMENTS_SKIPPED_NO_VULNERABILITY",
+            f"csaf_vex: {plan.skipped_no_vulnerability} statement(s) skipped: their CVE has no compliance_vulnerability node",
+        )
+    progress.end(CSAF_PLAN, COMPLETE)

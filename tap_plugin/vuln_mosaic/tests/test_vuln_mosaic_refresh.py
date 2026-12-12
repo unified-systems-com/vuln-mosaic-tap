@@ -91,10 +91,46 @@ def test_collector_registered_with_literal_scope() -> None:  # refresh-4
     assert 'scope="vuln_mosaic"' in source and 'key="refresh"' in source
 
 
+def replay(report, kw):
+    """What the real ``run_refresh`` and grid write say through ``progress`` for a prepared ``report``: each phase ends
+    as the real ones do, so a stubbed refresh still finishes its scopes (req-vuln-mosaic-refresh-progress)."""
+    from tap_plugin.vuln_mosaic import progress as p
+
+    progress, settings = kw["progress"], kw["settings"]
+    if settings.grid.enabled:
+        progress.begin(p.GRID_READ, "grid read (replayed)")
+        progress.set("grid_ids", report.grid_ids)
+        progress.end(p.GRID_READ)
+    for outcome in report.outcomes:
+        phase = p.source_phase(outcome.source)
+        progress.begin(phase, f"{outcome.source} (replayed)")
+        refresh_mod._source_done(progress, phase, outcome)
+    enrich = report.enrich
+    if enrich is not None and enrich.raised:  # the real write raises after its first phase began
+
+        def raising(_settings, _home):
+            progress.begin(p.GRID_ENRICH, "grid write (replayed)")
+            raise RuntimeError("no")
+
+        refresh_mod._enrich_grid(settings, raising, Path("."), report, progress)
+    if enrich is not None and not enrich.raised:
+        progress.end(p.GRID_ENRICH, p.FAILED if enrich.broken else p.COMPLETE, reason="grid_write_failed" if enrich.broken else "")
+        if enrich.alas_retirement_not_planned:
+            progress.end(p.RETIRE_ALAS, p.FAILED, reason="alas_retirement_not_planned")
+        else:
+            progress.end(p.RETIRE_ALAS)
+        if settings.sources["csaf_vex"].enabled:
+            if enrich.csaf_vex_not_planned:
+                progress.end(p.CSAF_PLAN, p.FAILED, reason="csaf_vex_not_planned")
+            else:
+                progress.end(p.CSAF_PLAN)
+    return report
+
+
 def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwrite=("CNA",), precedence=("CNA",), refresh=None):
     """Run the collector the way core does, on a context core owns, and seal the report it built.
 
-    ``run_refresh`` is replaced by one returning ``report`` (or by ``refresh``); the settings file is
+    ``run_refresh`` is replaced by one replaying ``report`` (or by ``refresh``); the settings file is
     written under ``home``, the plugin's data directory, which the collector gets from core's accessor.
     """
     from dataclasses import replace
@@ -105,7 +141,7 @@ def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwri
     if settings is not None:
         (home / "settings.json").write_text(json.dumps(settings))
     seen: dict = {}
-    monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or report))
+    monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or replay(report, kw)))
     config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence)})
     # No run behind this context: the collector is driven directly, with no CollectionJob (tap#1737).
     ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
@@ -128,13 +164,15 @@ def test_collector_lands_no_batch_and_a_failed_source_is_a_failed_scope(home, up
     by = {(s["kind"], s["key"]): s for s in sealed.report["scopes"]}
     assert by[("source", "kev")]["status"] == "failed" and by[("source", "kev")]["reason"] == "source_failed"
     assert by[("source", "cvelist")]["status"] == "complete" and by[("source", "epss")]["status"] == "complete"
-    assert by[("grid", "enrich")]["status"] == "failed"  # declared, never reported by this fake refresh: core fails it
+    # This refresh had no grid writer, so the grid phases never began: the collector reports them not attempted.
+    assert by[("grid", "enrich")]["status"] == "not_attempted" and by[("grid", "enrich")]["reason"] == "grid_write_failed"
     assert sealed.report["scopes_declared"] == "declared"
     assert (sealed.status, sealed.conclusion, sealed.conclusion_reason) == ("complete", "partial", "scope_partial")
     assert "kev" in sealed.report["summary"] and ctx.report.summary == report.summary()
     assert any(e["message_code"] == "SOURCE_FAILED" for e in ctx.report.entries("error"))
     assert any(e["message_code"] == "SOURCE_REFRESHED" for e in ctx.report.entries("info"))
-    assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",), "precedence": ("CNA",)}  # the configuration reaches the write (enrich-10)
+    # The configuration reaches the write (enrich-10), and so does the run's progress.
+    assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",), "precedence": ("CNA",), "progress": seen["progress"]}
     assert seen["settings"].sources["kev"].enabled  # the settings the scopes were declared from are the ones run
 
 
@@ -149,7 +187,8 @@ def test_a_clean_run_concludes_complete_with_a_scope_per_enabled_source(home, mo
     )
     _, sealed, _ = collector_run(mod, monkeypatch, home, report)
     assert [(s["kind"], s["key"], s["status"]) for s in sealed.report["scopes"]] == [
-        ("source", "cvelist", "complete"), ("source", "kev", "complete"), ("source", "epss", "complete"), ("grid", "enrich", "complete"), ("grid", "statements", "complete"),
+        ("grid", "read_ids", "complete"), ("source", "cvelist", "complete"), ("source", "kev", "complete"), ("source", "epss", "complete"),
+        ("grid", "enrich", "complete"), ("grid", "retire_alas", "complete"), ("grid", "statements", "complete"),
     ]
     assert (sealed.status, sealed.conclusion) == ("complete", "complete")
     counts = sealed.report["counts"]["component"]

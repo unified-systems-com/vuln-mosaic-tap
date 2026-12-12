@@ -21,10 +21,16 @@ from typing import Any
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
 from tap_plugin.vuln_mosaic import vex
 from tap_plugin.vuln_mosaic.csaf import ECOSYSTEM, CsafRecord, Statement
+from tap_plugin.vuln_mosaic.progress import Progress
 
 STATEMENT_PREFIX = '["csaf",'
 RATING_PREFIX = "csaf:"
 Owner = tuple[str, str]  # (publisher namespace, CVE id)
+
+# Call-site tokens for this module's messages (unique within the file).
+_SITE_PLAN_DOCUMENTS = "480f"
+_SITE_PLAN_WITHDRAWALS = "ffd0"
+_SITE_PLAN_BUILT = "6ef1"
 
 
 def owner_of_statement(source_key: Any) -> Owner | None:
@@ -212,7 +218,9 @@ def add_ratings(
         out.ratings_withdrawn += 1
 
 
-def plan_from_store(home: Any, settings: Any, execute: vex.Execute | None = None) -> vex.Plan:
+def plan_from_store(
+    home: Any, settings: Any, execute: vex.Execute | None = None, progress: Progress | None = None
+) -> vex.Plan:
     """The whole plan from what the CSAF store holds for the configured feeds and what the grid holds. Every
     (publisher, CVE) the store holds counts as observed, since it keeps each one's last whole read."""
     from dataclasses import replace
@@ -222,6 +230,8 @@ def plan_from_store(home: Any, settings: Any, execute: vex.Execute | None = None
     from tap_plugin.vuln_mosaic.sources.csaf_vex import PUBLISHED, SOURCE, stored_publisher
     from tap_plugin.vuln_mosaic.store import RecordStore
 
+    progress = progress or Progress()
+    progress.info(_SITE_PLAN_DOCUMENTS, "CSAF_PLAN_READING_DOCUMENTS", "csaf_vex plan: reading the held documents.")
     records: list[CsafRecord] = []
     observed: list[Owner] = []
     reader = RecordStore.open_reader(home, SOURCE)
@@ -241,8 +251,10 @@ def plan_from_store(home: Any, settings: Any, execute: vex.Execute | None = None
                         continue
                     cve_id = key[len(prefix) :]
                     observed.append((publisher.namespace, cve_id))
+                    progress.add("csaf_vex_plan.observed")
                     if stored.state == PUBLISHED:
                         records.append(parse_document(stored.raw, cve_id, publisher, feed.product_mapper))
+                        progress.add("csaf_vex_plan.documents_read")
         finally:
             reader.close()
     held = read_grid_ids(
@@ -250,10 +262,31 @@ def plan_from_store(home: Any, settings: Any, execute: vex.Execute | None = None
     )
     if held.problems and not held.ids:
         raise RuntimeError("could not read the held vulnerabilities: " + "; ".join(held.problems)[:300])
+    progress.info(
+        _SITE_PLAN_WITHDRAWALS, "CSAF_PLAN_READING_CURRENT",
+        "csaf_vex plan: reading the current CSAF statements and ratings, for the withdrawal pass.",
+        {"documents": len(records), "observed": len(observed), "held_vulnerabilities": len(held.ids)},
+    )
     current = vex.read_current(execute, keep=lambda key: owner_of_statement(key) is not None)
     out = plan(records, observed, current, held.ids)
     ratings = vex.read_current_ratings(execute, prefixes=(RATING_PREFIX,))
     add_ratings(out, records, observed, ratings, held.ids)
+    built = {
+        "statements_built": out.written,
+        "statements_withdrawn": out.withdrawn,
+        "ratings_built": out.ratings_current,
+        "ratings_withdrawn": out.ratings_withdrawn,
+        "skipped_no_vulnerability": out.skipped_no_vulnerability,
+        "skipped_unwritable": out.skipped_unwritable,
+    }
+    for label, value in built.items():
+        progress.set(f"csaf_vex_plan.{label}", value)
+    progress.info(
+        _SITE_PLAN_BUILT, "CSAF_PLAN_BUILT",
+        f"csaf_vex plan: {out.written} statement(s) and {out.ratings_current} rating(s) current; "
+        f"{out.withdrawn} statement(s) and {out.ratings_withdrawn} rating(s) withdrawn",
+        built,
+    )
     return out
 
 

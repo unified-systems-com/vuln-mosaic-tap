@@ -501,11 +501,14 @@ def test_a_broken_write_phase_fails_the_grid_scope(data_home, monkeypatch) -> No
     report = RunReport(enrich=EnrichResult(raised=True, problems=["grid write: RuntimeError: no"]))
     ctx, sealed, _ = collector_run(mod, monkeypatch, data_home, report, settings=settings, overwrite=())
     assert sealed.report["scopes"] == [
+        {"kind": "grid", "key": "read_ids", "status": "complete"},
         {"kind": "grid", "key": "enrich", "status": "failed", "reason": "grid_write_failed"},
-        # the ratings ride on the write phase that failed, so they were never tried (ratings-5)
+        # the phases after the one that raised were never tried, the ratings among them (ratings-5)
+        {"kind": "grid", "key": "retire_alas", "status": "not_attempted", "reason": "grid_write_failed"},
         {"kind": "grid", "key": "statements", "status": "not_attempted", "reason": "grid_write_failed"},
     ]
-    assert (sealed.conclusion, sealed.conclusion_reason) == ("failed", "scope_failed")
+    # The grid read completed before the write failed, so the run is partial rather than failed outright.
+    assert (sealed.conclusion, sealed.conclusion_reason) == ("partial", "scope_partial")
     assert "grid write failed" in sealed.report["summary"]
     assert any(e["message_code"] == "GRID_WRITE_FAILED" for e in ctx.report.entries("error"))
 
