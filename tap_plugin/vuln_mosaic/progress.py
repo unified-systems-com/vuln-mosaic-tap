@@ -134,19 +134,36 @@ class Progress:
         payload = dict(data or {})
         if self._report is not None:
             self._report.info(site, code, message, message_data=payload)
-        logger.info("[0555] %s", message, extra={"message_code": code, "message_data": payload})
+        text, extra = _for_log(code, message, payload)
+        logger.info("[0555] %s", text, extra=extra)
 
     def warn(self, site: str, code: str, message: str, data: Mapping[str, Any] | None = None) -> None:
         payload = dict(data or {})
         if self._report is not None:
             self._report.warn(site, code, message, message_data=payload)
-        logger.warning("[2bf4] %s", message, extra={"message_code": code, "message_data": payload})
+        text, extra = _for_log(code, message, payload)
+        logger.warning("[2bf4] %s", text, extra=extra)
 
     def error(self, site: str, code: str, message: str, data: Mapping[str, Any] | None = None) -> None:
         payload = dict(data or {})
         if self._report is not None:
             self._report.error(site, code, message, message_data=payload)
-        logger.error("[43e4] %s", message, extra={"message_code": code, "message_data": payload})
+        text, extra = _for_log(code, message, payload)
+        logger.error("[43e4] %s", text, extra=extra)
+
+
+def _for_log(code: str, message: str, payload: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The message and its data, redacted before any log handler sees them (req-tap-logging-message-object-5).
+
+    The report is sanitized at its seal and its progress as it is published; the log copy leaves at once, so it is
+    put through the same sanitizer here: key-name redaction, then the loaded-secret masker. Core's scrubbing
+    formatter masks the rendered line too, but not ``message_data``, which a structured sink would serialize."""
+    try:
+        from tap_cares.run_report import sanitize
+    except ImportError:  # no TAP core in this process (the plugin's own tooling): nothing loaded to mask
+        return message, {"message_code": code, "message_data": payload}
+    cleaned = sanitize({"message": message, "message_data": payload})
+    return cleaned["message"], {"message_code": code, "message_data": cleaned["message_data"]}
 
 
 __all__ = [

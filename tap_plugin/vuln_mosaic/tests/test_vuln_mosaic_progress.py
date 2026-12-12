@@ -374,3 +374,37 @@ def test_every_report_call_names_a_site_constant() -> None:
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_problem":
                 site = node.args[2] if len(node.args) > 2 else None
                 assert isinstance(site, ast.Name) and site.id.startswith("_SITE_"), f"{path.name}:{node.lineno} names no site constant"
+
+
+@pytest.mark.spec("req-vuln-mosaic-refresh-progress-3")
+def test_the_log_copy_is_redacted_before_any_handler(caplog) -> None:
+    """Review round 1 (#89): the log channel leaves at once, so it is sanitized as the report is at its seal."""
+    p.Progress().warn("ffff", "TEST_REDACTION", "probe", {"password": "hunter2-canary", "status": 503})
+    record = next(r for r in caplog.records if getattr(r, "message_code", None) == "TEST_REDACTION")
+    assert "hunter2-canary" not in json.dumps(record.message_data) and record.message_data["status"] == 503
+
+
+def test_a_body_that_fails_mid_read_is_counted_failed() -> None:
+    """Review round 1 (#89): a request whose body read raises is a failed request, not a good one."""
+    from tap_plugin.vuln_mosaic.fetch import Fetcher
+
+    class Broken:
+        headers: dict[str, str] = {}
+        url = "https://example.com/x"
+
+        def read(self, n):  # type: ignore[no-untyped-def]
+            raise OSError("reset")
+
+        def close(self) -> None:
+            pass
+
+    class Opener:
+        def open(self, request, timeout):  # type: ignore[no-untyped-def]
+            return Broken()
+
+    report, _ = _report()
+    fetcher = Fetcher(frozenset({"example.com"}), Opener())
+    fetcher.progress, fetcher.label = p.Progress(report), "probe"
+    with pytest.raises(OSError):
+        fetcher.get_bytes("https://example.com/x", max_bytes=10)
+    assert fetcher.progress.counts["probe.http.failed"] == 1 and fetcher.progress.counts["probe.http.requests"] == 1

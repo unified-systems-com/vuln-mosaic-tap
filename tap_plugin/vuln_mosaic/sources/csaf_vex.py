@@ -52,7 +52,7 @@ _SITE_FEED_FAILED = "179b"
 _SITE_DOCUMENT_FAILED = "176b"
 _SITE_QUARANTINED = "fac9"
 _SITE_REFUSED = "88c4"
-_SITE_ABSENCE_PASS = "b3a8"
+_SITE_ABSENCE_SWEEP = "b3a8"
 _SITE_ABSENT = "7dd6"
 _SITE_ABSENCE_CHECK_FAILED = "3e98"
 _SITE_STILL_SERVED = "77a1"
@@ -238,7 +238,7 @@ def _refresh_feed(
             store.set_meta(path_key(feed, cve_id), change.path)
         _bump(ctx, counts, "published")
     progress.info(
-        _SITE_ABSENCE_PASS, "CSAF_ABSENCE_PASS",
+        _SITE_ABSENCE_SWEEP, "CSAF_ABSENCE_PASS",
         f"{feed.name}: absence pass over {len(unlisted)} grid CVE(s) changes.csv does not list",
         {"feed": feed.name, "unlisted": len(unlisted)},
     )

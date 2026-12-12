@@ -110,13 +110,14 @@ class Fetcher:
         except FetchError:
             self._account(started, 0, True)
             raise
-        body = b""
+        body, read_whole = b"", False
         try:
             body = response.read(max_bytes + 1)
             header_map = {k.lower(): v for k, v in response.headers.items()}
+            read_whole = True
         finally:
             response.close()
-            self._account(started, len(body), False)
+            self._account(started, len(body), not read_whole)
         if len(body) > max_bytes:
             raise FetchError(f"{url}: body larger than {max_bytes} bytes")
         return body, header_map
@@ -137,7 +138,7 @@ class Fetcher:
         except FetchError:
             self._account(started, 0, True)
             raise
-        digest, size = hashlib.sha256(), 0
+        digest, size, read_whole = hashlib.sha256(), 0, False
         try:
             header_map = {k.lower(): v for k, v in response.headers.items()}
             declared = header_map.get("content-length")
@@ -146,9 +147,10 @@ class Fetcher:
             with open(dest, "xb") as out:
                 _copy(response, out, digest, max_bytes, url)
                 size = out.tell()
+            read_whole = True
         finally:
             response.close()
-            self._account(started, size, False)
+            self._account(started, size, not read_whole)
         if declared is not None and declared.isdigit() and int(declared) != size:
             raise FetchError(f"{url}: truncated ({size} of {declared} bytes)")
         return Downloaded(digest.hexdigest(), size, header_map)
