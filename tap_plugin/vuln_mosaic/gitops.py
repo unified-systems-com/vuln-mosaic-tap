@@ -3,6 +3,11 @@
 Every call is an argument list with no shell, a scrubbed environment, ``https`` only,
 ``transfer.fsckObjects``, a timeout and an output cap. No grid or record text reaches a command line:
 the only variable arguments are object ids and paths this module derived from a validated CVE id.
+
+No call fetches a missing object on demand (``GIT_NO_LAZY_FETCH``, vuln-mosaic-tap#86, VM-7). In a blobless clone a
+read that touches a blob git does not hold would otherwise fetch that blob alone, one network round trip per
+object, inside one bounded command. Blobs arrive only through the explicit, batched ``prefetch_blobs``; a read
+that still meets a missing blob fails loudly instead of fetching it alone.
 """
 
 from __future__ import annotations
@@ -124,6 +129,8 @@ class Git:
             "GIT_ALLOW_PROTOCOL": self._allow,
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": "/dev/null",
+            # Never fetch a missing object one at a time behind a read (VM-7): see the module docstring.
+            "GIT_NO_LAZY_FETCH": "1",
             "LC_ALL": "C",
         }
 
@@ -185,14 +192,22 @@ class Git:
 
     # reading
     def blob_ids(self, commit: str, paths: list[str]) -> dict[str, str | None]:
-        """Blob id per path at ``commit`` without fetching the blobs (``None`` when absent)."""
-        found: dict[str, str | None] = {}
+        """Blob id per path at ``commit`` without fetching the blobs (``None`` when absent).
+
+        Read from the trees with ``ls-tree``, which needs no blob. ``cat-file --batch-check`` looks up each blob
+        itself and, in a blobless clone, lazily fetched every one of them alone (VM-7)."""
+        if not _SHA_RE.fullmatch(commit):
+            raise GitError("not a commit id")
+        found: dict[str, str | None] = dict.fromkeys(paths)
         for start in range(0, len(paths), 5000):
             chunk = paths[start : start + 5000]
-            stdin = "".join(f"{commit}:{p}\n" for p in chunk).encode()
-            out = self.run("cat-file", "--batch-check=%(objectname)", stdin=stdin).decode().splitlines()
-            for path, line in zip(chunk, out, strict=True):
-                found[path] = line if _SHA_RE.fullmatch(line) else None
+            # Literal pathspecs: a path is matched as written, never as a glob.
+            out = self.run("--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", *chunk)
+            for item in out.decode("utf-8", "surrogateescape").split("\0"):
+                meta, _, path = item.partition("\t")
+                parts = meta.split(" ")
+                if path in found and len(parts) == 3 and parts[1] == "blob" and _SHA_RE.fullmatch(parts[2]):
+                    found[path] = parts[2]
         return found
 
     def prefetch_blobs(self, shas: list[str]) -> None:

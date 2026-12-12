@@ -237,3 +237,56 @@ def test_quarantined_record_is_retried_and_never_reads_fresh(home, upstream, clo
     with RecordStore.open_writer(home, "cvelist") as store:
         assert len(store.quarantined()) == 1  # one row per (id, reason)
     assert held(home)[PUBLISHED_SSVC] == corpus(PUBLISHED_SSVC)
+
+
+# --- VM-7: locating wanted ids fetches no blob (vuln-mosaic-tap#86) ------------------------------------------------
+
+
+def _present_blobs(repo: Path) -> set[str]:
+    """The blobs the local repository holds; read without any lazy fetch."""
+    import os
+    import subprocess
+
+    out = subprocess.run(
+        ["git", "-C", str(repo), "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)"],
+        check=True, capture_output=True, text=True, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+    ).stdout
+    return {line.split(" ")[1] for line in out.splitlines() if line.startswith("blob ")}
+
+
+@pytest.mark.spec("req-vuln-mosaic-cvelist-6")
+def test_locating_wanted_ids_fetches_no_blob(home, upstream) -> None:
+    """VM-7's scenario: three invented records; finding their blob ids must not bring a single blob local."""
+    ids = ("CVE-2099-0001", "CVE-2099-0002", "CVE-2099-0003")
+    changes: dict[str, bytes | None] = {}
+    for cve_id in ids:
+        changes.update(upstream.put_record(cve_id, json.dumps({"id": cve_id, "contact": "user-1@example.com"}).encode()))
+    upstream.commit(changes, "three")
+    git = Git(cvelist.repo_path(home), home, remote=upstream.url, allow_protocol="file")
+    git.ensure_repo(blobless=True)
+    tip = git.fetch_tip(blobless=True)
+    before = _present_blobs(git.repo)
+    paths = [record_path(i) for i in ids] + [record_path("CVE-2099-0004")]  # one not upstream
+    found = git.blob_ids(tip, paths)
+    assert _present_blobs(git.repo) == before, "locating ids lazily fetched blobs"
+    expected = {p: upstream._git("rev-parse", f"HEAD:{p}") for p in paths[:3]}
+    assert found == {**expected, record_path("CVE-2099-0004"): None}
+
+
+@pytest.mark.spec("req-vuln-mosaic-cvelist-6")
+def test_a_wanted_refresh_on_an_empty_store_fetches_only_through_the_prefetch(home, upstream, clock) -> None:
+    seed(upstream)
+    wanted = (PUBLISHED_SSVC, CNA_ONLY, NO_ADP_NO_CPE)
+    want(home, *wanted)
+    seen: list[set[str]] = []
+    real = Git.prefetch_blobs
+
+    def watched(self: Git, shas: list[str]) -> None:
+        seen.append(_present_blobs(self.repo))  # what the repository held before the one batched fetch
+        real(self, shas)
+
+    with mock.patch.object(Git, "prefetch_blobs", watched):
+        outcome = run(home, upstream, clock)
+    assert outcome.ok and outcome.counts["stored"] == len(wanted)
+    assert seen == [set()], "a blob arrived before the batched prefetch"
+    assert set(held(home)) == set(wanted)
