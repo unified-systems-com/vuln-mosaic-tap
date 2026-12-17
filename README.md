@@ -56,5 +56,15 @@ The refresh implements `run(self, ctx)` and reports only through the run report:
 ```
 
 - `csaf_vex_max_concurrent_requests` (v3, George Q59): how many CSAF VEX documents are fetched at once from one publisher. It's an integer of 1 or more, required even when `csaf_vex` is off. **Upgrading from v0.13.x:** every existing configuration is at version 2 and is refused at run start until it's re-saved at version 3 with this key.
-- `cvss_source_precedence` (v2): the order in which CVSS sources are preferred.
+- `cvss_source_precedence` (v2): the order in which CVSS sources are preferred: `CNA`, `CISA-ADP`, `NVD`, and a configured CSAF VEX publisher as `CSAF:<namespace>`, the namespace its provider metadata states. A publisher is used only when listed here, and the record's `cvss_source` is then that same string. The `csaf_vex` source must be enabled with that publisher's feed, or the run refuses the configuration. For example, to take Amazon Linux's score only where the CVE record and NVD give none, rank it last and, since it is ranked below the others, list every source below the first in `cvss_overwrite_sources` (`req-vuln-mosaic-enrich-14`):
+
+  ```json
+  {
+    "cvss_overwrite_sources": ["CISA-ADP", "NVD", "CSAF:https://alas.aws.amazon.com"],
+    "cvss_source_precedence": ["CNA", "CISA-ADP", "NVD", "CSAF:https://alas.aws.amazon.com"],
+    "csaf_vex_max_concurrent_requests": 4
+  }
+  ```
+
+  Allowing a publisher in the order needed no new configuration version: every version 3 configuration stays valid and behaves as before.
 - `cvss_overwrite_sources`: the `cvss_source` values (matched exactly) whose CVSS score, vector and version the refresh replaces with the CVE record's primary metric when they differ. `[]` keeps the old fill-only behaviour. Grids upgraded from v0.8.x still hold the old `not_configurable` configuration and its schedule: that configuration is refused at run start, so disable or retarget the old schedule (spec, `req-vuln-mosaic-refresh`).
