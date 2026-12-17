@@ -177,6 +177,17 @@ def test_the_changes_query_failing_reads_as_unreachable(home, clock) -> None:  #
     assert refresh_mod.source_status(out) == ("failed", "source_failed")
 
 
+def test_a_changes_pass_that_made_no_request_proves_nothing(home, clock) -> None:  # nvd-8 (review round 2)
+    hold(home, HELD)
+    with RecordStore.open_writer(home, "nvd") as store, store.transaction():
+        store.set_meta("last_mod_end", "2026-10-19T12:00:00Z")  # the clock's own now: no window to read
+    want(home, HELD, FIRST)
+    opener = NvdOpener({}, stall=lambda url: "open")
+    out, _, _, _ = nvd_run(home, clock, opener)
+    assert opener.requests == [by_id_url(FIRST)]
+    assert not out.ok and out.error.startswith("NVD unreachable: all 1 request(s) failed")
+
+
 def test_by_id_all_failing_is_not_unreachable_when_the_changes_query_answered(home, clock) -> None:  # nvd-8
     hold(home, HELD)
     want(home, HELD, FIRST)

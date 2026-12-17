@@ -125,10 +125,10 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
     # to the by-id requests, and it is the one query of the API's base endpoint, so its failing by transport is what
     # "NVD unreachable" means when it runs.
     last_end = store.get_meta("last_mod_end")
-    changes_ran = bool(last_end and held)
-    if changes_ran:
+    answered = 0  # pages the changes query answered: proof the endpoint is reachable only if it is above zero
+    if last_end and held:
         try:
-            s, b = _changes_pass(ctx, throttle, store, held | wanted, str(last_end), now_dt, sleep)
+            s, b, answered = _changes_pass(ctx, throttle, store, held | wanted, str(last_end), now_dt, sleep)
         except TransportError as exc:
             outcome.ok = False
             outcome.error = f"NVD unreachable: the changes query failed: {exc}"[:500]
@@ -165,7 +165,7 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
         stored, bad = stored + s, bad + b
     outcome.counts["by_id_failed"] = len(failed)
     outcome.items_failed = failed
-    if failed and len(failed) == len(missing) and not changes_ran:
+    if failed and len(failed) == len(missing) and not answered:
         # Every request this run made failed by transport: that is NVD unreachable, not single items failing.
         outcome.ok = False
         outcome.error = f"NVD unreachable: all {len(failed)} request(s) failed; the first: {failed[0]}"[:500]
@@ -189,15 +189,16 @@ def _changes_pass(
     last_end: str,
     now_dt: datetime,
     sleep: Callable[[float], None],
-) -> tuple[int, int]:
+) -> tuple[int, int, int]:
     """Read every record changed since ``last_end``, in windows of at most ``MAX_WINDOW``, and store the ones
-    held or wanted."""
+    held or wanted. Returns the records stored, those quarantined, and the pages answered (zero when the cursor
+    is not behind ``now_dt``, so no query was made)."""
     ctx.progress.info(
         _SITE_WINDOWS, "NVD_CHANGES_PASS",
         f"NVD: reading the records changed since {last_end}, in windows of at most {MAX_WINDOW.days} days",
         {"since": last_end},
     )
-    stored = bad = 0
+    stored = bad = pages = 0
     start = parse_time(last_end)
     while start is not None and start < now_dt:
         end = min(start + MAX_WINDOW, now_dt)
@@ -213,6 +214,7 @@ def _changes_pass(
                 sleep,
             )
             ctx.progress.add(f"{SOURCE}.window_pages")
+            pages += 1
             s, b = _store(ctx, store, data.get("vulnerabilities", []), ours)
             stored, bad = stored + s, bad + b
             index += int(data.get("resultsPerPage", PAGE))
@@ -221,7 +223,7 @@ def _changes_pass(
         else:
             raise FetchError("NVD window exceeded the page bound")
         start = end
-    return stored, bad
+    return stored, bad, pages
 
 
 def _finish(
