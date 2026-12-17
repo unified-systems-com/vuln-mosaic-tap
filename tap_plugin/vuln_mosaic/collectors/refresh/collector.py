@@ -92,7 +92,8 @@ STATEMENTS_BATCH_NAME = "vuln_mosaic statements"
 
 #: One ``cvss_source_precedence`` entry: a fixed source, or a CSAF VEX publisher by namespace (req-vuln-mosaic-enrich-18).
 #: A pattern, not an enum: core's form-safe schema subset has no anyOf, and the namespaces are the operator's feeds.
-_PRECEDENCE_ENTRY = "^(" + "|".join(CVSS_SOURCES) + "|" + CSAF_PREFIX + r"\S+)$"
+#: It ends in a lookahead for no character at all, not ``$``, which also matches before a final newline ("CNA\n").
+_PRECEDENCE_ENTRY = "^(?:" + "|".join(CVSS_SOURCES) + "|" + CSAF_PREFIX + r"\S+)(?![\s\S])"
 
 
 #: The run configuration's schema (req-vuln-mosaic-enrich-10). Only the grid-write policy lives here; the dataset and

@@ -298,5 +298,5 @@ def test_the_schema_accepts_a_publisher_and_still_refuses_anything_else() -> Non
     base = {"cvss_overwrite_sources": [], "csaf_vex_max_concurrent_requests": 1}
     assert not validation_errors(declaration, {**base, "cvss_source_precedence": list(DEFAULT_ORDER)})
     assert not validation_errors(declaration, {**base, "cvss_source_precedence": ["CNA", CSAF]})
-    for bad in (["CSAF:"], ["CSAF: x"], [f"csaf:{NS}"], ["EXAMPLE"], ["cna"], [CSAF, CSAF]):
+    for bad in (["CSAF:"], ["CSAF: x"], [f"csaf:{NS}"], ["EXAMPLE"], ["cna"], [CSAF, CSAF], ["CNA\n"], [f"{CSAF}\n"], [" CNA"]):
         assert validation_errors(declaration, {**base, "cvss_source_precedence": bad}), bad
