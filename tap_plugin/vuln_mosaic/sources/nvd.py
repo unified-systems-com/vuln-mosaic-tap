@@ -32,6 +32,10 @@ PAGE = 2000
 MAX_BODY = 64 * 1024 * 1024
 MAX_PAGES = 50
 BACKOFF = (30.0, 60.0, 120.0)
+# Consecutive by-id transport failures, with no NVD request of the run answered yet, after which NVD reads as
+# unreachable and the by-id pass stops (George, Q212b and Q214, 2026-12-17). Any answer resets the count, and once
+# one request has answered the rule cannot trip.
+UNREACHABLE_AFTER = 5
 
 # Call-site tokens for this module's messages (unique within the file).
 _SITE_RETRY = "8fe6"
@@ -125,7 +129,7 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
     # to the by-id requests, and it is the one query of the API's base endpoint, so its failing by transport is what
     # "NVD unreachable" means when it runs.
     last_end = store.get_meta("last_mod_end")
-    answered = 0  # pages the changes query answered: proof the endpoint is reachable only if it is above zero
+    answered = 0  # requests of this run that answered (changes pages, then by-id): above zero, NVD is reachable
     if last_end and held:
         try:
             s, b, answered = _changes_pass(ctx, throttle, store, held | wanted, str(last_end), now_dt, sleep)
@@ -143,19 +147,34 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
         {"missing": len(missing), "min_interval_s": MIN_INTERVAL},
     )
     failed: list[str] = []
-    for cve_id in missing:
+    consecutive = 0
+    for index, cve_id in enumerate(missing):
         try:
             data = _query(ctx, throttle, {"cveId": validate_cve_id(cve_id)}, sleep)
         except TransportError as exc:
             # One CVE's request got no answer: record it and go on. The id stays missing, so the next run asks again.
             failed.append(cve_id)
+            consecutive += 1
             ctx.progress.add(f"{SOURCE}.by_id_failed")
             ctx.progress.warn(
                 _SITE_BY_ID_FAILED, "NVD_REQUEST_FAILED",
-                f"NVD {cve_id}: the request failed and the rest carry on: {exc}"[:500],
+                f"NVD {cve_id}: the request failed: {exc}"[:500],
                 {"cve": cve_id, "reason": str(exc)[:300]},
             )
+            if consecutive >= UNREACHABLE_AFTER and not answered:
+                # Nothing of this run has answered and the last UNREACHABLE_AFTER requests failed: NVD is unreachable.
+                not_attempted = len(missing) - index - 1
+                outcome.counts.update(by_id_failed=len(failed), by_id_not_attempted=not_attempted)
+                outcome.items_failed = failed
+                outcome.ok = False
+                outcome.error = (
+                    f"NVD unreachable: the first {consecutive} request(s) failed with no answer; "
+                    f"{not_attempted} CVE(s) not asked this run"
+                )
+                return _finish(outcome, store, cfg.max_age_days, now_dt, stored, bad)
             continue
+        consecutive = 0
+        answered += 1
         ctx.progress.add(f"{SOURCE}.by_id_queried")
         items = data.get("vulnerabilities", [])
         s, b = _store(ctx, store, items, None, requested=cve_id)
