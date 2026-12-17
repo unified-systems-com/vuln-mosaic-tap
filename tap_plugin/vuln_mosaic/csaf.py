@@ -19,7 +19,8 @@ Product ids become package streams through a per-publisher mapper named in setti
 one built is Amazon Linux's: the product's ``default_component_of`` relationship names the platform, and the
 package's purl names the package and its opt-in repository. A fixed status is listed against versioned binary
 packages, and the stream is the source package (``arch=src``) fixed beside them, which on every sample read
-matched the package Amazon's per-CVE JSON names (#74).
+matched the package Amazon's per-CVE JSON names (#74). The binary package names the document pairs with that
+source, at its version-release, are kept on its statement (#101); no other status lists any binary.
 """
 
 from __future__ import annotations
@@ -216,6 +217,9 @@ class Statement:
     advisories: tuple[str, ...]
     stated_at: str | None
     revised_at: str | None
+    #: A fixed statement: the binary package names the document pairs with this source package (``[]`` when it
+    #: pairs none). Any other status: None, because the document pairs no binary with its source (#101).
+    binary_packages: tuple[str, ...] | None
 
     @property
     def source_key(self) -> str:
@@ -328,6 +332,37 @@ def _closed[T](read: Callable[..., T], *args: Any) -> T:
         raise IntegrityError(f"unexpected shape: {type(exc).__name__}: {str(exc)[:120]}") from None
 
 
+def _name_binaries(
+    statements: dict[str, Statement],
+    fixed_binaries: list[tuple[str, str, str, Purl]],
+    fixed_sources: dict[str, tuple[str, str]],
+    source_versions: dict[str, str | None],
+    source_statements: dict[str, str],
+    remediations: dict[str, list[dict[str, Any]]],
+) -> None:
+    """Put on each fixed source's statement the binary package names the document pairs with it (#101).
+
+    A binary is paired with a source only where one ``vendor_fix`` entry lists both, on the same platform and
+    repository, at the same version-release. A binary at another version (a subpackage versioned on its own, a
+    livepatch) is named on no statement, and so is one that two of the entry's sources could equally claim:
+    nothing is inferred. A binary built for several architectures is one name. The names come only from fixed
+    entries, so no other status gets any."""
+    paired: dict[str, set[str]] = {}
+    for pid, platform, repository, purl in fixed_binaries:
+        for r in remediations.get(pid, []):
+            if r.get("category") != "vendor_fix":
+                continue
+            keys = {
+                source_statements[other]
+                for other in r.get("product_ids") or []
+                if fixed_sources.get(other) == (platform, repository) and source_versions.get(other) == purl.version
+            }
+            if len(keys) == 1:
+                paired.setdefault(keys.pop(), set()).add(purl.name)
+    for key, names in paired.items():
+        statements[key] = replace(statements[key], binary_packages=tuple(sorted(names)))
+
+
 def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) -> CsafRecord:
     if mapper != "amazon_linux":
         raise IntegrityError(f"no product mapper {mapper!r}")
@@ -381,8 +416,10 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
     remediations = _by_product(vuln.get("remediations"))
     first, revised = _instant(tracking.get("initial_release_date")), _instant(tracking.get("current_release_date"))
     statements: dict[str, Statement] = {}
-    fixed_binaries: list[tuple[str, str, str]] = []  # (product id, platform, repository)
+    fixed_binaries: list[tuple[str, str, str, Purl]] = []  # (product id, platform, repository, package URL)
     fixed_sources: dict[str, tuple[str, str]] = {}  # source product id -> (platform, repository)
+    source_versions: dict[str, str | None] = {}  # source product id -> its version-release
+    source_statements: dict[str, str] = {}  # source product id -> the key of the statement it makes
     for csaf_status in sorted(status):
         pids = status[csaf_status]
         if not isinstance(pids, list):
@@ -396,12 +433,13 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
                 raise IntegrityError(f"product {pid!r} has no Amazon Linux package URL")
             repository = purl.repository or CORE_REPOSITORY
             if csaf_status == "fixed" and purl.version is not None and purl.arch != "src":
-                fixed_binaries.append((pid, platform, repository))  # covered by the source fixed beside it
+                fixed_binaries.append((pid, platform, repository, purl))  # covered by the source fixed beside it
                 continue
             if csaf_status != "fixed" and purl.version is not None:
                 raise IntegrityError(f"{csaf_status} product {pid!r} is a versioned package, not a stream")
             if csaf_status == "fixed":
                 fixed_sources[pid] = (platform, repository)
+                source_versions[pid] = purl.version
             fixes = [r for r in remediations.get(pid, []) if r.get("category") == "vendor_fix"]
             others = [r for r in remediations.get(pid, []) if r.get("category") != "vendor_fix"]
             claim = csaf_status
@@ -444,7 +482,10 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
                 advisories=advisories,
                 stated_at=stated,
                 revised_at=revised,
+                binary_packages=() if csaf_status == "fixed" else None,  # filled from the pairing below
             )
+            if csaf_status == "fixed":
+                source_statements[pid] = statement.source_key
             held = statements.get(statement.source_key)
             if held is not None:  # one stream fixed by several source builds is one claim, citing every advisory
                 merged = tuple(sorted(set(held.advisories) | set(statement.advisories)))
@@ -464,7 +505,7 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
     # the stream written is that source's, so a binary its advisory does not tie to one is refused (review round 1).
     uncovered = [
         pid
-        for pid, platform, repository in fixed_binaries
+        for pid, platform, repository, _purl in fixed_binaries
         if not any(
             fixed_sources.get(other) == (platform, repository)
             for r in remediations.get(pid, [])
@@ -474,6 +515,7 @@ def _parse_document(raw: bytes, cve_id: str, publisher: Publisher, mapper: str) 
     ]
     if uncovered:
         raise IntegrityError(f"fixed packages with no fixed source package in their advisory: {uncovered[:5]}")
+    _name_binaries(statements, fixed_binaries, fixed_sources, source_versions, source_statements, remediations)
     return CsafRecord(
         cve_id=cve_id,
         namespace=publisher.namespace,

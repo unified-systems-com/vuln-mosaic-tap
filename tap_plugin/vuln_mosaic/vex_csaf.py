@@ -85,6 +85,8 @@ def statement_fields(st: Statement) -> dict[str, Any]:
         "author": st.author,
         "stated_at": st.stated_at,  # CSAF times are instants, so they are kept (unlike the per-CVE JSON's dates)
         "revised_at": st.revised_at,
+        # Fixed: the binary names the document pairs with this source ([] for none). Other statuses: null (#101).
+        "binary_packages": list(st.binary_packages) if st.binary_packages is not None else None,
     }
 
 
