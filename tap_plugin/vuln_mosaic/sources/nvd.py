@@ -158,7 +158,7 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
             ctx.progress.add(f"{SOURCE}.by_id_failed")
             ctx.progress.warn(
                 _SITE_BY_ID_FAILED, "NVD_REQUEST_FAILED",
-                f"NVD {cve_id}: the request failed and the rest carry on: {exc}"[:500],
+                f"NVD {cve_id}: the request failed: {exc}"[:500],
                 {"cve": cve_id, "reason": str(exc)[:300]},
             )
             if consecutive >= UNREACHABLE_AFTER and not answered:
