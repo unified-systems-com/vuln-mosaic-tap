@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.4](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.3...v0.14.4) (2026-12-17)
+
+
+### Bug Fixes
+
+* **nvd:** stop the by-id pass after five failures before any answer ([b86fb78](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/b86fb78831801ea15596fdb489f0339e26fd8716))
+* **nvd:** stop the by-id pass after five failures before any answer ([ed00c3b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ed00c3b40c40073eb2077ac251b96e22f350eeb4)), refs [#106](https://github.com/unified-systems-com/vuln-mosaic-tap/issues/106)
+* **nvd:** the per-CVE warning no longer promises the pass carries on ([96dd139](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/96dd13938ae046067707eabaec33a8a7d11e0b64))
+
 ## [0.14.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.2...v0.14.3) (2026-12-17)
 
 
