@@ -31,6 +31,7 @@ ORDER = ("ghsa", "cvelist", "kev", "epss", "nvd", "osv", "csaf_vex")
 _SITE_SOURCE_OK = "db95"
 _SITE_SOURCE_STALE = "f009"
 _SITE_SOURCE_FAILED = "e326"
+_SITE_SOURCE_INCOMPLETE = "a61c"
 _SITE_GRID_PROBLEM = "b3eb"
 _SITE_GRID_UNREADABLE = "9fba"
 _SITE_GRID_PROBLEM_INGEST = "7377"
@@ -99,9 +100,12 @@ def _attach(tool: Any, progress: Progress, name: str) -> None:
 
 
 def source_status(outcome: SourceOutcome) -> tuple[str, str]:
-    """A failed source is a failed scope; a stale one is partial (fetched, but older than its bound)."""
+    """A failed source is a failed scope; one that worked but left single items unfetched is partial
+    (``items_failed``, vuln-mosaic-tap#106); a stale one is partial (fetched, but older than its bound)."""
     if not outcome.ok:
         return FAILED, "source_failed"
+    if outcome.incomplete:
+        return PARTIAL, "items_failed"
     if outcome.stale and not outcome.skipped:
         return PARTIAL, "source_stale"
     return COMPLETE, ""
@@ -120,15 +124,28 @@ def _source_done(progress: Progress, phase: str, outcome: SourceOutcome) -> None
         "as_of": outcome.facts.as_of,
         "checked_at": outcome.facts.checked_at,
     }
+    if outcome.items_failed:
+        data["items_failed"] = outcome.items_failed
     if not outcome.ok:
         data["reason"] = outcome.error
         progress.error(_SITE_SOURCE_FAILED, "SOURCE_FAILED", outcome.line(), data)
+    elif outcome.incomplete:
+        progress.warn(_SITE_SOURCE_INCOMPLETE, "SOURCE_INCOMPLETE", outcome.line(), data)
     elif outcome.stale:
         progress.warn(_SITE_SOURCE_STALE, "SOURCE_STALE", outcome.line(), data)
     else:
         progress.info(_SITE_SOURCE_OK, "SOURCE_REFRESHED", outcome.line(), data)
     status, reason = source_status(outcome)
-    progress.end(phase, status, reason=reason, message=(outcome.error or "") if status == FAILED else "")
+    progress.end(phase, status, reason=reason, message=_scope_message(outcome, status))
+
+
+def _scope_message(outcome: SourceOutcome, status: str) -> str:
+    if status == FAILED:
+        return outcome.error or ""
+    if outcome.incomplete:
+        ids = ", ".join(outcome.items_failed)
+        return f"{len(outcome.items_failed)} request(s) failed, the rest completed: {ids}"
+    return ""
 
 
 def _read_grid(

@@ -386,7 +386,7 @@ def test_the_log_copy_is_redacted_before_any_handler(caplog) -> None:
 
 def test_a_body_that_fails_mid_read_is_counted_failed() -> None:
     """Review round 1 (#89): a request whose body read raises is a failed request, not a good one."""
-    from tap_plugin.vuln_mosaic.fetch import Fetcher
+    from tap_plugin.vuln_mosaic.fetch import Fetcher, FetchError
 
     class Broken:
         headers: dict[str, str] = {}
@@ -405,6 +405,6 @@ def test_a_body_that_fails_mid_read_is_counted_failed() -> None:
     report, _ = _report()
     fetcher = Fetcher(frozenset({"example.com"}), Opener())
     fetcher.progress, fetcher.label = p.Progress(report), "probe"
-    with pytest.raises(OSError):
+    with pytest.raises(FetchError):  # a transport failure mid-body is a FetchError since vuln-mosaic-tap#106
         fetcher.get_bytes("https://example.com/x", max_bytes=10)
     assert fetcher.progress.counts["probe.http.failed"] == 1 and fetcher.progress.counts["probe.http.requests"] == 1
