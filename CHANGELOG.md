@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.0...v0.14.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* let cvss_source_precedence rank a configured CSAF VEX publisher ([653dd3a](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/653dd3a5aeadda96cb39632cb0efd8c110634db5))
+* let cvss_source_precedence rank a configured CSAF VEX publisher ([414be72](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/414be722e90389dd1c07defd10d06875285c2629)), refs [#98](https://github.com/unified-systems-com/vuln-mosaic-tap/issues/98)
+* refuse a precedence entry with a trailing newline at save ([a441635](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a441635d706df2cf28bf3f7af774c2cce5cf8233))
+
 ## [0.14.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.13.2...v0.14.0) (2026-12-12)
 
 
