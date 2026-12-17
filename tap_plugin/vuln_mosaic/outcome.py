@@ -64,10 +64,19 @@ class SourceOutcome:
     notes: list[str] = field(default_factory=list)
     error: str | None = None
     facts: DatasetFacts = field(default_factory=DatasetFacts)
+    # Single items whose request failed while the source as a whole worked (vuln-mosaic-tap#106): the source is
+    # incomplete, never complete, and never failed for these alone. ``error`` is for a failure of the whole source.
+    items_failed: list[str] = field(default_factory=list)
+
+    @property
+    def incomplete(self) -> bool:
+        return self.ok and not self.skipped and bool(self.items_failed)
 
     def line(self) -> str:
         counts = ", ".join(f"{k}={v}" for k, v in sorted(self.counts.items()))
         state = "skipped" if self.skipped else ("ok" if self.ok else f"FAILED: {self.error}")
+        if self.incomplete:
+            state = f"INCOMPLETE: {len(self.items_failed)} item(s) failed"
         stale = {None: "unobserved", True: "STALE", False: "fresh"}[self.stale]
         return f"{self.source}: {state}; {stale}; version={self.source_version}; {counts}".rstrip("; ")
 
@@ -104,8 +113,18 @@ class RunReport:
         return [o.source for o in self.outcomes if o.ok and not o.skipped and o.stale]
 
     @property
+    def incomplete_sources(self) -> list[str]:
+        """Sources that worked but left single items unfetched (``SourceOutcome.items_failed``)."""
+        return [o.source for o in self.outcomes if o.incomplete]
+
+    @property
     def clean(self) -> bool:
-        return not self.failed_sources and not self.stale_sources and not (self.enrich and self.enrich.broken)
+        return (
+            not self.failed_sources
+            and not self.incomplete_sources
+            and not self.stale_sources
+            and not (self.enrich and self.enrich.broken)
+        )
 
     def summary(self) -> str:
         if self.clean:
@@ -113,6 +132,11 @@ class RunReport:
         parts = []
         if self.failed_sources:
             parts.append("failed: " + ", ".join(self.failed_sources))
+        if self.incomplete_sources:
+            parts.append(
+                "incomplete: "
+                + ", ".join(f"{o.source} ({len(o.items_failed)} failed)" for o in self.outcomes if o.incomplete)
+            )
         if self.stale_sources:
             parts.append("stale: " + ", ".join(self.stale_sources))
         if self.enrich and self.enrich.broken:

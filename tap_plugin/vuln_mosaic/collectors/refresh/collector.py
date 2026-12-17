@@ -413,6 +413,7 @@ def _record_counts(ctx: CollectionContext, report: RunReport) -> None:
 def _report_data(report: RunReport) -> dict[str, Any]:
     return {
         "failed": report.failed_sources,
+        "incomplete": report.incomplete_sources,
         "stale": report.stale_sources,
         "spooled": report.spooled,
         "grid_ids": report.grid_ids,

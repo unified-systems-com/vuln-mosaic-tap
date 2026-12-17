@@ -7,6 +7,7 @@ Standard library only: ``urllib`` and ``ssl`` resolve to the image's OpenSSL
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ssl
 import time
 import urllib.error
@@ -30,6 +31,17 @@ class FetchError(RuntimeError):
     def __init__(self, message: str, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+
+class TransportError(FetchError):
+    """The request never got an answer: a timeout, a refused or reset connection, a TLS or name failure, or a
+    connection that broke while the body was read. Raised for all of them alike, wherever in the request it happened,
+    so a caller can tell "the network failed this request" from "the server answered no" (``status`` is set then)
+    and from a refusal of this module's own (a host off the allow-list, a body over its cap)."""
+
+
+# What a request raises when the transport fails: before the answer (``open``) or while reading it.
+_TRANSPORT_ERRORS = (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException)
 
 
 class Opener(Protocol):
@@ -95,8 +107,8 @@ class Fetcher:
             response = self._opener.open(request, timeout=timeout)
         except urllib.error.HTTPError as exc:
             raise FetchError(f"{url}: HTTP {exc.code}", status=exc.code) from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise FetchError(f"{url}: {getattr(exc, 'reason', exc)}") from None
+        except _TRANSPORT_ERRORS as exc:
+            raise TransportError(f"{url}: {getattr(exc, 'reason', exc)}") from None
         final = getattr(response, "url", None) or getattr(response, "geturl", lambda: url)()
         check_url(final, self._allowed)
         return response
@@ -112,7 +124,7 @@ class Fetcher:
             raise
         body, read_whole = b"", False
         try:
-            body = response.read(max_bytes + 1)
+            body = _read(response, max_bytes + 1, url)
             header_map = {k.lower(): v for k, v in response.headers.items()}
             read_whole = True
         finally:
@@ -156,9 +168,18 @@ class Fetcher:
         return Downloaded(digest.hexdigest(), size, header_map)
 
 
+def _read(response: Any, size: int, url: str) -> bytes:
+    """One read of the body. A timeout or broken connection here is the same ``TransportError`` as one before the
+    answer, not a bare ``TimeoutError`` (vuln-mosaic-tap#106)."""
+    try:
+        return response.read(size)
+    except _TRANSPORT_ERRORS as exc:
+        raise TransportError(f"{url}: {exc} (reading the body)") from None
+
+
 def _copy(response: Any, out: IO[bytes], digest: Any, max_bytes: int, url: str) -> None:
     total = 0
-    while chunk := response.read(1 << 20):
+    while chunk := _read(response, 1 << 20, url):
         total += len(chunk)
         if total > max_bytes:
             raise FetchError(f"{url}: body larger than {max_bytes} bytes")

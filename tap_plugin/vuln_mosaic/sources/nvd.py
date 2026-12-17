@@ -15,7 +15,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
-from tap_plugin.vuln_mosaic.fetch import FetchError
+from tap_plugin.vuln_mosaic.fetch import FetchError, TransportError
 from tap_plugin.vuln_mosaic.ids import validate_cve_id
 from tap_plugin.vuln_mosaic.integrity import IntegrityError, check_nvd_object
 from tap_plugin.vuln_mosaic.outcome import RunContext, SourceOutcome
@@ -38,6 +38,7 @@ _SITE_RETRY = "8fe6"
 _SITE_QUARANTINED = "4428"
 _SITE_BY_ID = "848b"
 _SITE_WINDOWS = "8532"
+_SITE_BY_ID_FAILED = "3d0e"
 
 
 class _Throttle:
@@ -120,6 +121,19 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
     wanted = wanted_set(scan, store)
     held = store.held_ids()
     stored = bad = 0
+    # The changes pass runs first (vuln-mosaic-tap#106): it keeps the records already held current whatever happens
+    # to the by-id requests, and it is the one query of the API's base endpoint, so its failing by transport is what
+    # "NVD unreachable" means when it runs.
+    last_end = store.get_meta("last_mod_end")
+    changes_ran = bool(last_end and held)
+    if changes_ran:
+        try:
+            s, b = _changes_pass(ctx, throttle, store, held | wanted, str(last_end), now_dt, sleep)
+        except TransportError as exc:
+            outcome.ok = False
+            outcome.error = f"NVD unreachable: the changes query failed: {exc}"[:500]
+            return _finish(outcome, store, cfg.max_age_days, now_dt, stored, bad)
+        stored, bad = stored + s, bad + b
     missing = sorted(wanted - held)
     ctx.progress.info(
         _SITE_BY_ID, "NVD_BY_ID_PASS",
@@ -127,8 +141,20 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
         f"(about {len(missing) * MIN_INTERVAL / 60:.0f} min)",
         {"missing": len(missing), "min_interval_s": MIN_INTERVAL},
     )
+    failed: list[str] = []
     for cve_id in missing:
-        data = _query(ctx, throttle, {"cveId": validate_cve_id(cve_id)}, sleep)
+        try:
+            data = _query(ctx, throttle, {"cveId": validate_cve_id(cve_id)}, sleep)
+        except TransportError as exc:
+            # One CVE's request got no answer: record it and go on. The id stays missing, so the next run asks again.
+            failed.append(cve_id)
+            ctx.progress.add(f"{SOURCE}.by_id_failed")
+            ctx.progress.warn(
+                _SITE_BY_ID_FAILED, "NVD_REQUEST_FAILED",
+                f"NVD {cve_id}: the request failed and the rest carry on: {exc}"[:500],
+                {"cve": cve_id, "reason": str(exc)[:300]},
+            )
+            continue
         ctx.progress.add(f"{SOURCE}.by_id_queried")
         items = data.get("vulnerabilities", [])
         s, b = _store(ctx, store, items, None, requested=cve_id)
@@ -136,48 +162,74 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
             outcome.counts["absent_upstream"] = outcome.counts.get("absent_upstream", 0) + 1
             ctx.progress.set(f"{SOURCE}.absent_upstream", outcome.counts["absent_upstream"])
         stored, bad = stored + s, bad + b
-    last_end = store.get_meta("last_mod_end")
-    if last_end and held:
-        ctx.progress.info(
-            _SITE_WINDOWS, "NVD_CHANGES_PASS",
-            f"NVD: reading the records changed since {last_end}, in windows of at most {MAX_WINDOW.days} days",
-            {"since": last_end},
-        )
-        start = parse_time(last_end)
-        while start is not None and start < now_dt:
-            end = min(start + MAX_WINDOW, now_dt)
-            index = 0
-            for _ in range(MAX_PAGES):
-                data = _query(
-                    ctx, throttle,
-                    {
-                        "lastModStartDate": start.strftime("%Y-%m-%dT%H:%M:%S.000"),
-                        "lastModEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000"),
-                        "resultsPerPage": str(PAGE), "startIndex": str(index),
-                    },
-                    sleep,
-                )
-                ctx.progress.add(f"{SOURCE}.window_pages")
-                s, b = _store(ctx, store, data.get("vulnerabilities", []), held | wanted)
-                stored, bad = stored + s, bad + b
-                index += int(data.get("resultsPerPage", PAGE))
-                if index >= int(data.get("totalResults", 0)):
-                    break
-            else:
-                raise FetchError("NVD window exceeded the page bound")
-            start = end
-    if not bad:
-        # A quarantined object is an unresolved failure: neither the incremental cursor nor the
-        # freshness facts advance, so the same window is read again and the dataset ages toward stale.
+    outcome.counts["by_id_failed"] = len(failed)
+    outcome.items_failed = failed
+    if failed and len(failed) == len(missing) and not changes_ran:
+        # Every request this run made failed by transport: that is NVD unreachable, not single items failing.
+        outcome.ok = False
+        outcome.error = f"NVD unreachable: all {len(failed)} request(s) failed; the first: {failed[0]}"[:500]
+        return _finish(outcome, store, cfg.max_age_days, now_dt, stored, bad)
+    if not bad and not failed:
+        # A quarantined object, or a by-id request that failed, is an unresolved failure: neither the incremental
+        # cursor nor the freshness facts advance, so the same window is read again and the dataset ages toward stale.
         with store.transaction():
             store.set_meta("last_mod_end", now)
             store.set_facts(as_of=now, checked_at=now, source_version=now, fetched_at=now)
+    if bad:
+        outcome.ok, outcome.error = False, f"{bad} NVD object(s) failed verification"
+    return _finish(outcome, store, cfg.max_age_days, now_dt, stored, bad)
+
+
+def _changes_pass(
+    ctx: RunContext,
+    throttle: _Throttle,
+    store: RecordStore,
+    ours: set[str],
+    last_end: str,
+    now_dt: datetime,
+    sleep: Callable[[float], None],
+) -> tuple[int, int]:
+    """Read every record changed since ``last_end``, in windows of at most ``MAX_WINDOW``, and store the ones
+    held or wanted."""
+    ctx.progress.info(
+        _SITE_WINDOWS, "NVD_CHANGES_PASS",
+        f"NVD: reading the records changed since {last_end}, in windows of at most {MAX_WINDOW.days} days",
+        {"since": last_end},
+    )
+    stored = bad = 0
+    start = parse_time(last_end)
+    while start is not None and start < now_dt:
+        end = min(start + MAX_WINDOW, now_dt)
+        index = 0
+        for _ in range(MAX_PAGES):
+            data = _query(
+                ctx, throttle,
+                {
+                    "lastModStartDate": start.strftime("%Y-%m-%dT%H:%M:%S.000"),
+                    "lastModEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000"),
+                    "resultsPerPage": str(PAGE), "startIndex": str(index),
+                },
+                sleep,
+            )
+            ctx.progress.add(f"{SOURCE}.window_pages")
+            s, b = _store(ctx, store, data.get("vulnerabilities", []), ours)
+            stored, bad = stored + s, bad + b
+            index += int(data.get("resultsPerPage", PAGE))
+            if index >= int(data.get("totalResults", 0)):
+                break
+        else:
+            raise FetchError("NVD window exceeded the page bound")
+        start = end
+    return stored, bad
+
+
+def _finish(
+    outcome: SourceOutcome, store: RecordStore, max_age_days: int, now_dt: datetime, stored: int, bad: int
+) -> SourceOutcome:
     outcome.counts.update(stored=stored, quarantined=bad)
     outcome.facts = store.facts()
     outcome.source_version = outcome.facts.source_version
-    outcome.stale = is_stale(outcome.facts.checked_at, cfg.max_age_days, now_dt)
-    if bad:
-        outcome.ok, outcome.error = False, f"{bad} NVD object(s) failed verification"
+    outcome.stale = is_stale(outcome.facts.checked_at, max_age_days, now_dt)
     return outcome
 
 
