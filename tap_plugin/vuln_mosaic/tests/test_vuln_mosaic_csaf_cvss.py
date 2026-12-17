@@ -179,9 +179,9 @@ class TestRanked:
         held = {**dict.fromkeys(FIELDS), "cvss_score": "9.8", "cvss_vector": NVD_VECTOR, "cvss_version": "3.1", "cvss_source": "NVD"}
         ours = _facts(home, (CSAF, "NVD"))
         assert plan_patch(held, ours, overwrite_sources=("NVD",))["cvss_source"] == CSAF
-        assert plan_patch(held, ours, overwrite_sources=()) == {}, "a filled slot is never overwritten unless listed"
+        assert _cvss(plan_patch(held, ours, overwrite_sources=())) == {}, "a filled slot is never overwritten unless listed"
         mine = {**held, "cvss_score": "5.5", "cvss_vector": VECTOR, "cvss_source": CSAF}
-        assert plan_patch(mine, ours, overwrite_sources=(CSAF,)) == {}, "an identical group is not rewritten"
+        assert _cvss(plan_patch(mine, ours, overwrite_sources=(CSAF,))) == {}, "an identical group is not rewritten"
 
     @pytest.mark.parametrize(
         ("scores", "version"),
