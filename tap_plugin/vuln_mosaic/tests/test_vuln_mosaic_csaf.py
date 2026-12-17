@@ -536,6 +536,7 @@ def _legacy_alas(cve_id: str = CVE) -> vex.Plan:
             "author": alas_oracle.ISSUER,
             "stated_at": None,
             "revised_at": None,
+            "binary_packages": None,  # never written by the removed source, so null on every grid
         }
         out.envelopes.append(vex._node(ref, vex.STATEMENT_TYPE, name, fields, vex.STATEMENT_DIMENSIONS))
         out.envelopes.append(

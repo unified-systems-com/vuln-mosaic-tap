@@ -45,6 +45,7 @@ STATEMENT_FIELDS = (
     "author",
     "stated_at",
     "revised_at",
+    "binary_packages",  # compliance_core >= 0.9.9 (#101): a withdrawal keeps the names the statement carried
 )
 STATEMENT_DIMENSIONS = {"compliance": "vex-statement"}
 #: The target types' own bounds, read from them (computing_core package_stream.name, compliance_core

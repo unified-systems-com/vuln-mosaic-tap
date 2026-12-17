@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.14.1" # x-release-please-version
-requires_tap = ">=0.7.1"  # the fleet floor (tap#1760): the whole-file sources stage through core's data_dir_stage (req-tap-plugin-datadir-staging, tap#1857/#1861), and boot records carry the identity block (tap#1759); 0.6.4 brought run(self, ctx) and the run report (tap#1459), and 0.6.0 reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
+requires_tap = ">=0.8.0"  # compliance_core 0.9.9 (binary_packages, #101) requires tap 0.8.0, the fleet floor (tap#1760); 0.7.1 brought core's data_dir_stage, which the whole-file sources stage through (req-tap-plugin-datadir-staging, tap#1857/#1861), and the boot-record identity block (tap#1759); 0.6.4 brought run(self, ctx) and the run report (tap#1459), and 0.6.0 reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
 description = "Local copies of public vulnerability data — CVE records, CISA KEV, EPSS, NVD and OSV — kept as files and SQLite stores so a running instance makes no lookups at use time. Collects only; it never scans, matches or writes findings."
@@ -10,7 +10,7 @@ description = "Local copies of public vulnerability data — CVE records, CISA K
 # types it reads are a setting (grid.vulnerability_types, default compliance_core__compliance_vulnerability,
 # req-vuln-mosaic-wanted-7); a configured type that is not installed is named in the run record and skipped.
 depends_on = [
-  { slug = "compliance_core", min_version = "0.9.5", note = "req-vuln-mosaic-ratings: the refresh writes compliance_core__compliance_vulnerability_rating nodes and their RATES_COMPLIANCE_VULNERABILITY__compliance_core edges, by slug through GRIFT, never imported; no pyproject dependency. 0.9.5 is the first release with the rating node (compliance-core-tap#133). Declared rather than skipped when absent, so a grid on an older compliance_core fails loudly instead of silently getting no ratings (atc2, 2026-12-10; explicit over silent, Q85c)." },
+  { slug = "compliance_core", min_version = "0.9.9", note = "req-vuln-mosaic-ratings, req-vuln-mosaic-csaf-vex: the refresh writes compliance_core__compliance_vulnerability_rating nodes with their RATES_COMPLIANCE_VULNERABILITY__compliance_core edges, and compliance_core__compliance_vex_statement nodes, by slug through GRIFT, never imported; no pyproject dependency. 0.9.9 is the first release whose VEX statement has binary_packages, which a fixed CSAF statement fills (req-vuln-mosaic-csaf-vex-11, vuln-mosaic-tap#101); 0.9.5 was the first with the rating node (compliance-core-tap#133). Declared rather than skipped when absent, so a grid on an older compliance_core fails loudly instead of silently getting no ratings (atc2, 2026-12-10; explicit over silent, Q85c)." },
   { slug = "computing_core", min_version = "0.14.1", note = "req-vuln-mosaic-csaf-vex: the CSAF VEX statements are scoped to computing_core__package_stream nodes, written by slug through GRIFT, never imported; no pyproject dependency. 0.14.1 is the first release with package_stream (computing-core-tap#137). Declared for the same reason as compliance_core (atc2, 2026-12-11)." },
 ]
 
