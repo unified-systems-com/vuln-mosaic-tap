@@ -1,4 +1,4 @@
-"""One NVD request failing never ends the NVD source (vuln-mosaic-tap#106; req-vuln-mosaic-nvd-4 to -9). No network."""
+"""One NVD request failing never ends the NVD source (vuln-mosaic-tap#106; req-vuln-mosaic-nvd-4 to -10). No network."""
 
 from __future__ import annotations
 
@@ -237,3 +237,44 @@ def test_a_body_read_failure_is_the_same_transport_error(raised) -> None:  # nvd
         Fetcher(frozenset({"example.com"}), Opener(False)).get_bytes(url, max_bytes=10)
     assert before.value.status is None and during.value.status is None
     assert str(during.value) == f"{str(before.value)} (reading the body)"
+
+
+# -- the stop rule (George, Q212b and Q214): UNREACHABLE_AFTER consecutive failures before any answer --------------
+
+TEN = [f"CVE-2099-{n:04d}" for n in range(1, 11)]
+
+
+def test_the_stop_rule_is_five() -> None:  # nvd-10: the ruled number, named once
+    assert nvd.UNREACHABLE_AFTER == 5
+
+
+def test_five_consecutive_failures_before_any_answer_stop_the_pass(home, clock) -> None:  # nvd-10
+    want(home, *TEN)
+    opener = NvdOpener({c: item(c) for c in TEN}, stall=lambda url: "open")
+    out, held, _, _ = nvd_run(home, clock, opener)
+    assert opener.requests == [by_id_url(c) for c in TEN[:5]] and held == set()
+    assert not out.ok and out.error.startswith("NVD unreachable: the first 5 request(s) failed")
+    assert out.items_failed == TEN[:5]
+    assert out.counts["by_id_failed"] == 5 and out.counts["by_id_not_attempted"] == 5
+    assert refresh_mod.source_status(out) == ("failed", "source_failed")
+
+
+def test_four_failures_then_an_answer_carry_on(home, clock) -> None:  # nvd-10
+    want(home, *TEN)
+    first_four = {by_id_url(c) for c in TEN[:4]}
+    opener = NvdOpener({c: item(c) for c in TEN}, stall=lambda url: "open" if url in first_four else None)
+    out, held, _, _ = nvd_run(home, clock, opener)
+    assert len(opener.requests) == 10 and held == set(TEN[4:])
+    assert out.ok and out.incomplete and out.items_failed == TEN[:4]
+    assert refresh_mod.source_status(out) == ("partial", "items_failed")
+
+
+def test_failures_after_an_answer_never_stop_the_pass(home, clock) -> None:  # nvd-10
+    want(home, *TEN)
+    after_first = {by_id_url(c) for c in TEN[1:]}
+    opener = NvdOpener({c: item(c) for c in TEN}, stall=lambda url: "open" if url in after_first else None)
+    out, held, _, _ = nvd_run(home, clock, opener)
+    assert len(opener.requests) == 10 and held == {TEN[0]}  # nine consecutive failures, every CVE still asked
+    assert out.ok and out.incomplete and out.items_failed == TEN[1:]
+    assert "by_id_not_attempted" not in out.counts
+    assert refresh_mod.source_status(out) == ("partial", "items_failed")
