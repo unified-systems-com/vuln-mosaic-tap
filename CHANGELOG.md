@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.1...v0.14.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* keep the binary package names a CSAF fixed entry pairs with its source ([b28acc5](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/b28acc5901d574816edc105d76a36c5aee111ff0))
+* keep the binary package names a CSAF fixed entry pairs with its source ([283d949](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/283d949854ed0de28fd0015fb5a6afbdb1a88e40))
+* pin the ci record's compliance_core to v0.9.9, the declared floor ([f446f1b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f446f1b4706cb4379a80515b0269a0ffd5476fbf))
+
 ## [0.14.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.0...v0.14.1) (2026-12-17)
 
 
