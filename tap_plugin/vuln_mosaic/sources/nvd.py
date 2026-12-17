@@ -134,7 +134,8 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
             outcome.error = f"NVD unreachable: the changes query failed: {exc}"[:500]
             return _finish(outcome, store, cfg.max_age_days, now_dt, stored, bad)
         stored, bad = stored + s, bad + b
-    missing = sorted(wanted - held)
+    # Read after the changes pass: a wanted CVE it returned is held now, and is not asked for again by id.
+    missing = sorted(wanted - store.held_ids())
     ctx.progress.info(
         _SITE_BY_ID, "NVD_BY_ID_PASS",
         f"NVD: {len(missing)} wanted CVE(s) not held, one request each, at least {MIN_INTERVAL} s apart "

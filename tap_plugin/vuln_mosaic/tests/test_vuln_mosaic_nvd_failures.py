@@ -123,6 +123,15 @@ def test_the_changes_pass_runs_even_when_a_cve_failed(home, clock) -> None:  # n
     assert cursor == CURSOR
 
 
+def test_a_cve_the_changes_pass_stored_is_not_asked_for_by_id(home, clock) -> None:  # nvd-5 (review round 1)
+    hold(home, HELD)
+    want(home, HELD, FIRST)
+    opener = NvdOpener({}, changed=[item(HELD), item(FIRST)], stall=lambda url: "open" if "cveId" in url else None)
+    out, held, _, _ = nvd_run(home, clock, opener)
+    assert by_id_url(FIRST) not in opener.requests and held == {HELD, FIRST}
+    assert out.ok and not out.incomplete and out.items_failed == []
+
+
 def test_the_counts_and_ids_are_in_the_run_report(home, clock, monkeypatch) -> None:  # nvd-6
     from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
 
