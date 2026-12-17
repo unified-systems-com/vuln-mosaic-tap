@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.14.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.2...v0.14.3) (2026-12-17)
+
+
+### Bug Fixes
+
+* **nvd:** do not ask by id for a CVE the changes pass just stored ([9f93a34](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/9f93a341a278c50140823d14374467542d429358))
+* **nvd:** one per-CVE request failing no longer ends the NVD source ([9e85d69](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/9e85d697e6ff7fd07760dc64aac33b9f3737def8))
+* **nvd:** one per-CVE request failing no longer ends the NVD source ([69d1bd3](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/69d1bd34d477e73e1723c892e1a8d6e5c97646f5)), refs [#106](https://github.com/unified-systems-com/vuln-mosaic-tap/issues/106)
+* **nvd:** reachability needs a changes query that answered, not one that was due ([47f0329](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/47f0329b84047cd9563638dd9833be190b913375))
+
 ## [0.14.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.1...v0.14.2) (2026-12-17)
 
 
