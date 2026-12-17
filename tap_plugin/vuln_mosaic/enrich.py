@@ -13,10 +13,11 @@ The rules, in one place:
   configuration's ``cvss_overwrite_sources`` is replaced by ours whenever ours differs. Ours is the
   record's primary metric, whatever its version, and only a whole one (with its vector), as for a fill.
   With no whole metric of ours the held group stays: our missing fact is no evidence against theirs.
-- Which CVSS metric is ours is the run configuration's ``cvss_source_precedence``: the first of "CNA", "CISA-ADP"
-  and "NVD", in the order given, that offers a whole metric (score and vector). A source left out of the list is
-  never used. NVD's is its own (Primary) metric from the held NVD store, read only when the order reaches it; a
-  record cvelistV5 rejected adds none (``req-vuln-mosaic-enrich-12``, ``req-vuln-mosaic-enrich-13``).
+- Which CVSS metric is ours is the run configuration's ``cvss_source_precedence``: the first of "CNA", "CISA-ADP",
+  "NVD" and any ``CSAF:<namespace>``, in the order given, that offers a whole metric (score and vector). A source left
+  out of the list is never used. NVD's is its own (Primary) metric from the held NVD store, read only when the order
+  reaches it; a CSAF publisher's is the CVSS its held VEX document gives, read the same way (``csaf_cvss``); a record
+  cvelistV5 rejected adds none (``req-vuln-mosaic-enrich-12``, ``-13``, ``-18``).
 - A CNA's own non-CVSS rating is not a CVSS fact: it is carried on ``Facts.ratings`` for the grid writer, which
   keeps it as an issuer rating node (``req-vuln-mosaic-ratings``).
 - KEV and EPSS change daily, so each is a group that is rewritten only when the local dataset is newer
@@ -34,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from tap_plugin.vuln_mosaic.advisories import ParsedAdvisory
+from tap_plugin.vuln_mosaic.csaf_cvss import CsafCvss, namespace_of
 from tap_plugin.vuln_mosaic.ids import CVE_ID_RE, GHSA_ID_RE, MAL_ID_RE
 from tap_plugin.vuln_mosaic.integrity import version_tuple
 from tap_plugin.vuln_mosaic.lookup import (
@@ -138,7 +140,8 @@ def _cve_facts(cve_id: str, home: Path | None, facts: Facts) -> ParsedRecord | N
 
 CNA_SOURCE = "CNA"  # the cvss_source a CNA container's metric is written with
 NVD_SOURCE = "NVD"  # the cvss_source an NVD Primary metric is written with
-#: The sources cvss_source_precedence may rank, each spelled as the cvss_source it is written with (`-13`).
+#: The fixed sources cvss_source_precedence may rank, each spelled as the cvss_source it is written with (`-13`).
+#: A configured CSAF VEX publisher may be ranked too, as ``CSAF:<namespace>`` (``csaf_cvss``, `-18`).
 CVSS_SOURCES = (CNA_SOURCE, CISA_ADP, NVD_SOURCE)
 
 
@@ -154,12 +157,15 @@ def _nvd_metric(cve_id: str, home: Path | None) -> CvssMetric | None:
     return nvd_primary_cvss(result.record)
 
 
-def _cvss_facts(cve_id: str, home: Path | None, parsed: ParsedRecord | None, precedence: Sequence[str], facts: Facts) -> None:
+def _cvss_facts(
+    cve_id: str, home: Path | None, parsed: ParsedRecord | None, precedence: Sequence[str], facts: Facts, csaf: CsafCvss | None
+) -> None:
     """Ours is the first source in ``precedence`` that offers a whole metric (`req-vuln-mosaic-enrich-13`).
 
     Whole means a score in range and a vector, the test a fill applies (`-2`), so a partial metric never shadows a
-    whole one further down the order and the group written is always one observation. NVD is read only when the
-    order reaches it. A record cvelistV5 rejected adds none, NVD's included (`-12`)."""
+    whole one further down the order and the group written is always one observation. NVD and a CSAF publisher are
+    read only when the order reaches them. A record cvelistV5 rejected adds none, NVD's and a publisher's included
+    (`-12`, `-18`)."""
     if facts.record_state == REJECTED:
         return
     for source in precedence:
@@ -169,8 +175,14 @@ def _cvss_facts(cve_id: str, home: Path | None, parsed: ParsedRecord | None, pre
             metric = _container_metric(parsed, CISA_ADP)
         elif source == NVD_SOURCE:
             metric = _nvd_metric(cve_id, home)
+        elif (namespace := namespace_of(source)) is not None:
+            if csaf is None:  # the caller opens the CSAF store for a ranked publisher; never skipped (`-19`)
+                raise ValueError(f"cvss_source_precedence names {source!r}, but no CSAF VEX store was opened for it")
+            metric = csaf.metric(cve_id, namespace)
         else:
-            raise ValueError(f"cvss_source_precedence names {source!r}, which is not one of {', '.join(CVSS_SOURCES)}")
+            raise ValueError(
+                f"cvss_source_precedence names {source!r}, which is not one of {', '.join(CVSS_SOURCES)} or CSAF:<namespace>"
+            )
         ours = _score(metric, source)
         if "cvss_vector" in ours:
             facts.values.update(ours)
@@ -241,14 +253,16 @@ def _osv_facts(osv_id: str, home: Path | None, facts: Facts) -> None:
     facts.values.update({k: v for k, v in values.items() if v is not None})
 
 
-def facts_for(vuln_id: str, home: Path | None = None, *, precedence: Sequence[str]) -> Facts:
+def facts_for(vuln_id: str, home: Path | None = None, *, precedence: Sequence[str], csaf: CsafCvss | None = None) -> Facts:
     """Everything the local datasets hold about ``vuln_id`` that a node could carry. Reads, never writes.
 
-    ``precedence`` is the run configuration's ``cvss_source_precedence``, required: nothing defaults it (`-13`)."""
+    ``precedence`` is the run configuration's ``cvss_source_precedence``, required: nothing defaults it (`-13`).
+    ``csaf`` reads the publishers it ranks as ``CSAF:<namespace>`` (``csaf_cvss.open_csaf_cvss``); required when it
+    ranks one."""
     facts = Facts()
     if CVE_ID_RE.fullmatch(vuln_id):
         parsed = _cve_facts(vuln_id, home, facts)
-        _cvss_facts(vuln_id, home, parsed, precedence, facts)
+        _cvss_facts(vuln_id, home, parsed, precedence, facts, csaf)
         _kev_facts(vuln_id, home, facts)
         _epss_facts(vuln_id, home, facts)
     elif GHSA_ID_RE.fullmatch(vuln_id):

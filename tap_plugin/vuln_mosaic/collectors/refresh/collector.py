@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from tap_plugin.vuln_mosaic.collectors.refresh.gridread import read_grid_ids
 from tap_plugin.vuln_mosaic.collectors.refresh.gridwrite import enrich_grid
+from tap_plugin.vuln_mosaic.csaf_cvss import PREFIX as CSAF_PREFIX
+from tap_plugin.vuln_mosaic.csaf_cvss import held_namespaces, namespace_problem, ranked, settings_problem
 from tap_plugin.vuln_mosaic.enrich import CVSS_SOURCES, precedence_conflicts
 from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.locking import LockBusy
@@ -62,6 +64,7 @@ _SITE_BUSY = "c2f7"
 _SITE_FINISHED = "f2d3"
 _SITE_GRID_WRITE_FAILED = "3e88"
 _SITE_PRECEDENCE = "9d41"
+_SITE_CSAF_SOURCE = "b6e0"
 _SITE_STATEMENTS_REJECTED = "6b0c"
 _SITE_STATEMENTS_SUBMIT = "d1d3"
 
@@ -87,6 +90,11 @@ def _hosts(name: str, settings: Settings) -> frozenset[str]:
 STATEMENTS_BATCH_NAME = "vuln_mosaic statements"
 
 
+#: One ``cvss_source_precedence`` entry: a fixed source, or a CSAF VEX publisher by namespace (req-vuln-mosaic-enrich-18).
+#: A pattern, not an enum: core's form-safe schema subset has no anyOf, and the namespaces are the operator's feeds.
+_PRECEDENCE_ENTRY = "^(" + "|".join(CVSS_SOURCES) + "|" + CSAF_PREFIX + r"\S+)$"
+
+
 #: The run configuration's schema (req-vuln-mosaic-enrich-10). Only the grid-write policy lives here; the dataset and
 #: mirror settings stay in the operator settings file (settings.py), because the lookups and panels read them too.
 REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
@@ -102,12 +110,15 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
             "title": "CVSS source precedence",
             "description": "Where this collector's CVSS score comes from, first choice first: the first of these that "
             "offers a whole metric (score and vector) for a CVE is used. \"CNA\" is the CVE record's assigning "
-            "authority, \"CISA-ADP\" CISA's enrichment in the same record, \"NVD\" NVD's own (Primary) analysis. A "
-            "source left out is never used. Every source ranked below another must also be in CVSS sources to "
-            "overwrite, or a held score from it could never be replaced; a run refuses a configuration where it is not.",
+            "authority, \"CISA-ADP\" CISA's enrichment in the same record, \"NVD\" NVD's own (Primary) analysis, and "
+            "\"CSAF:<namespace>\" the CVSS a configured CSAF VEX publisher gives, named by the publisher namespace its "
+            "provider metadata states (e.g. \"CSAF:https://alas.aws.amazon.com\"); the csaf_vex source must be enabled "
+            "with that publisher's feed, or a run refuses it. A source left out is never used. Every source ranked below "
+            "another must also be in CVSS sources to overwrite, or a held score from it could never be replaced; a run "
+            "refuses a configuration where it is not.",
             "minItems": 1,
             "uniqueItems": True,
-            "items": {"type": "string", "enum": list(CVSS_SOURCES)},
+            "items": {"type": "string", "pattern": _PRECEDENCE_ENTRY},
         },
         "csaf_vex_max_concurrent_requests": {
             "type": "integer",
@@ -123,7 +134,8 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
             "title": "CVSS sources to overwrite",
             "description": "The cvss_source values (matched exactly, case-sensitively) whose CVSS score, vector and "
             "version this collector replaces with the CVE record's primary metric when they differ, e.g. "
-            "\"Qualys knowledge base\", \"CNA\", \"CISA-ADP\". Empty: only empty CVSS fields are filled.",
+            "\"Qualys knowledge base\", \"CNA\", \"CISA-ADP\", \"CSAF:https://alas.aws.amazon.com\". Empty: only empty "
+            "CVSS fields are filled.",
             "uniqueItems": True,
             "items": {"type": "string", "minLength": 1},
         },
@@ -137,6 +149,10 @@ class VulnMosaicRefreshError(RuntimeError):
 
 class PrecedenceRefusedError(RuntimeError):
     """The configuration ranks a source over one the overwrite list does not name (req-vuln-mosaic-enrich-14)."""
+
+
+class CvssSourceRefusedError(RuntimeError):
+    """The configuration ranks a CSAF VEX publisher while the csaf_vex source is off (req-vuln-mosaic-enrich-19)."""
 
 
 def _require_precedence(settings: dict[str, Any]) -> dict[str, Any]:
@@ -204,6 +220,12 @@ class VulnMosaicRefreshCollector(CollectorBase):
             ctx.report.set_summary(f"Settings invalid; no source was fetched: {exc}"[:400])
             ctx.report.error(_SITE_SETTINGS, "SETTINGS_INVALID", str(exc))
             raise VulnMosaicRefreshError(ctx.report.summary) from None
+        csaf_refused = settings_problem(self.config.settings["cvss_source_precedence"], settings)
+        if csaf_refused is not None:
+            # Before any source or grid work, as -14: a ranked publisher with no feed to read is refused, never skipped.
+            ctx.report.set_summary(csaf_refused[:400])
+            ctx.report.error(_SITE_CSAF_SOURCE, "CVSS_SOURCE_NOT_CONFIGURED", csaf_refused)
+            raise CvssSourceRefusedError(csaf_refused)
 
         scopes = _declared_scopes(settings)
         if scopes:
@@ -271,6 +293,8 @@ class VulnMosaicRefreshCollector(CollectorBase):
                 checks.append(check_pass("SETTINGS_VALID", "settings.json is valid (or absent: defaults apply)."))
             except SettingsError as exc:
                 checks.append(check_fail("SETTINGS_INVALID", str(exc), readiness_status=CollectorReadinessStatus.MISCONFIGURED))
+        if settings is not None and home is not None and ranked(config.settings.get("cvss_source_precedence") or ()):
+            checks.append(_csaf_source_check(config.settings["cvss_source_precedence"], settings, home))
         if shutil.which("git"):
             checks.append(check_pass("GIT_PRESENT", "git is on PATH."))
         else:
@@ -288,6 +312,21 @@ class VulnMosaicRefreshCollector(CollectorBase):
                         check_pass(f"SOURCE_{name.upper()}_HOST", f"{name} egress host: {', '.join(sorted(_hosts(name, settings)))}.")
                     )
         return CollectorSelfTestResult.from_checks(checks, summary="vuln_mosaic self-test")
+
+
+def _csaf_source_check(precedence: list[str], settings: Settings, home: Any) -> Any:
+    """Whether each ranked CSAF publisher names an enabled feed (req-vuln-mosaic-enrich-19). Unknown until each feed's
+    provider metadata has been read once, so before that it is reported unverified, not passed or failed."""
+    problem = settings_problem(precedence, settings)
+    if problem is not None:
+        return check_fail("CVSS_SOURCE_NOT_CONFIGURED", problem, readiness_status=CollectorReadinessStatus.MISCONFIGURED)
+    namespaces = held_namespaces(home, settings)
+    problem = namespace_problem(precedence, namespaces)
+    if problem is None:
+        return check_pass("CVSS_SOURCE_CONFIGURED", "Every ranked CSAF publisher names an enabled feed.")
+    if any(ns is None for ns in namespaces.values()):
+        return check_skip("CVSS_SOURCE_UNVERIFIED", f"Not verifiable until every feed has been read: {problem}")
+    return check_fail("CVSS_SOURCE_NOT_CONFIGURED", problem, readiness_status=CollectorReadinessStatus.MISCONFIGURED)
 
 
 def _scope(phase: str) -> Scope:

@@ -11,10 +11,12 @@ the nodes, calls it, and writes the result in small atomic batches.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
+from tap_plugin.vuln_mosaic.csaf_cvss import CsafCvss, CsafSourceError, open_csaf_cvss, ranked
 from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, facts_for, plan_patch
 from tap_plugin.vuln_mosaic.ids import validate_vuln_id
 from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED, run_cache
@@ -47,6 +49,7 @@ _SITE_CSAF_SKIPPED_UNWRITABLE = "df3d"
 _SITE_CSAF_SKIPPED_NO_VULN = "fbad"
 _SITE_BUDGET_REACHED = "efb6"
 _SITE_NO_TYPE_READABLE = "a66a"
+_SITE_CSAF_SOURCE_UNRESOLVED = "8e52"
 
 
 def _problem(
@@ -262,6 +265,7 @@ def enrich_grid(
     progress = progress or Progress()
     out = EnrichResult()
     progress.begin(GRID_ENRICH, "Filling facts on the grid's vulnerability nodes.")
+    csaf = _open_csaf(settings, home, precedence, progress)
     budget = settings.grid.max_nodes_per_run
     attempt_cap = budget * 5  # nodes the grid keeps refusing must not make a run try the whole grid
     attempted = 0
@@ -270,7 +274,8 @@ def enrich_grid(
     read: set[str] = set()  # CVEs whose record was read this run (found or rejected): their withdrawals are known
     # The settings, KEV and EPSS are read once for the run, not once per node (VM-8): EPSS for each page of nodes,
     # in one pass of the scores file, so memory stays bounded by the page as the node read is.
-    with run_cache(home) as cache:
+    ranks_csaf: dict[str, CsafCvss] = {"csaf": csaf} if csaf is not None else {}
+    with run_cache(home) as cache, (csaf if csaf is not None else nullcontext()):
         for page in _pages(iter_nodes(settings, execute, out, progress), PAGE):
             cache.prime_epss(row["vuln_id"] for row in page)
             for node in page:
@@ -278,7 +283,7 @@ def enrich_grid(
                     validate_vuln_id(node["vuln_id"])
                 except ValueError:
                     continue  # reported once by the id read; nothing is looked up for it
-                found = facts(node["vuln_id"], home, precedence=precedence)
+                found = facts(node["vuln_id"], home, precedence=precedence, **ranks_csaf)
                 # compliance_core is a declared dependency (>= 0.9.5), so the rating type is always installed.
                 if node["type"] == rating_nodes.VULNERABILITY_TYPE and found.record_state in (FOUND, REJECTED):
                     read.add(node["vuln_id"])
@@ -336,6 +341,23 @@ def enrich_grid(
     _retire_alas(execute, out, progress)
     _add_csaf_vex(settings, home, execute, out, progress)
     return out
+
+
+def _open_csaf(settings: Settings, home: Path, precedence: Sequence[str], progress: Progress) -> CsafCvss | None:
+    """The reader for the CSAF publishers the precedence ranks, or None when it ranks none (`req-vuln-mosaic-enrich-19`).
+
+    Opened after this run's sources, so a feed whose metadata was read this run counts. A ranked publisher that names
+    no enabled feed fails this phase and raises before any node is read: no record is written under a precedence
+    that would not apply as configured, and the statements and ratings wait with it, as a refused precedence does
+    at run start (`-14`)."""
+    if not ranked(precedence):
+        return None
+    try:
+        return open_csaf_cvss(home, settings, precedence)
+    except CsafSourceError as exc:
+        progress.error(_SITE_CSAF_SOURCE_UNRESOLVED, "CVSS_SOURCE_NOT_CONFIGURED", str(exc))
+        progress.end(GRID_ENRICH, FAILED, reason="cvss_source_not_configured", message=str(exc)[:400])
+        raise
 
 
 def _pages(rows: Iterator[dict[str, Any]], size: int) -> Iterator[list[dict[str, Any]]]:
