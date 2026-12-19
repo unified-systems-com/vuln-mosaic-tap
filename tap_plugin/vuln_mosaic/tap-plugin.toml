@@ -1,6 +1,6 @@
 manifest_version = "0"
 plugin_version = "0.14.4" # x-release-please-version
-requires_tap = ">=0.8.0"  # compliance_core 0.9.9 (binary_packages, #101) requires tap 0.8.0, the fleet floor (tap#1760); 0.7.1 brought core's data_dir_stage, which the whole-file sources stage through (req-tap-plugin-datadir-staging, tap#1857/#1861), and the boot-record identity block (tap#1759); 0.6.4 brought run(self, ctx) and the run report (tap#1459), and 0.6.0 reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
+requires_tap = ">=0.9.0"  # compliance_core 0.9.9 (binary_packages, #101) requires tap 0.8.0, the fleet floor (tap#1760); 0.7.1 brought core's data_dir_stage, which the whole-file sources stage through (req-tap-plugin-datadir-staging, tap#1857/#1861), and the boot-record identity block (tap#1759); 0.6.4 brought run(self, ctx) and the run report (tap#1459), and 0.6.0 reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
 description = "Local copies of public vulnerability data — CVE records, CISA KEV, EPSS, NVD and OSV — kept as files and SQLite stores so a running instance makes no lookups at use time. Collects only; it never scans, matches or writes findings."
@@ -48,7 +48,7 @@ status = "compatible"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (compliance_core, computing_core) + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "26b1779798878df209d2462c495bcc6f9fea94344ce23ff6c944369da55d7e5f"
+sha256 = "869205d53cd514d77aeea7bc70690db2179fc7be5e8dc61f8adf7afbfc80a08d"
 
 # No seeded data. The refresh collector is configurable (req-vuln-mosaic-enrich-10), so its configurations and
 # the schedules that target them are an operator's (req-tap-cares-runconfig-seed-guard-2), never this plugin's.
