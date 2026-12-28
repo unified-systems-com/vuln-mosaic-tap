@@ -18,7 +18,9 @@ import jsonschema
 
 from tap_plugin.vuln_mosaic.home import resolve_home
 
-SOURCES = ("cvelist", "kev", "epss", "nvd", "osv", "ghsa", "csaf_vex")
+SOURCES = ("cvelist", "kev", "epss", "nvd", "osv", "ghsa", "csaf_vex", "ubuntu_cve_tracker", "debian_security_tracker")
+#: The distribution trackers, whose ``releases`` are required when enabled (req-vuln-mosaic-distro-tracker).
+TRACKERS = ("ubuntu_cve_tracker", "debian_security_tracker")
 DEFAULT_MAX_AGE_DAYS = 3
 _DEFAULT_ENABLED = {
     "cvelist": True,
@@ -28,6 +30,8 @@ _DEFAULT_ENABLED = {
     "osv": False,
     "ghsa": False,
     "csaf_vex": False,
+    "ubuntu_cve_tracker": False,
+    "debian_security_tracker": False,
 }
 
 
@@ -56,6 +60,7 @@ class SourceSettings:
     mode: str = "wanted"
     ecosystems: tuple[str, ...] = ()
     feeds: tuple[CsafFeed, ...] = ()
+    releases: tuple[str, ...] = ()
 
 
 DEFAULT_GRID_TYPES = ("compliance_core__compliance_vulnerability",)
@@ -111,8 +116,10 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
             mode=given.get("mode", base.mode),
             ecosystems=tuple(given.get("ecosystems", base.ecosystems)),
             feeds=tuple(CsafFeed(**feed) for feed in given.get("feeds", ())),
+            releases=tuple(given.get("releases", base.releases)),
         )
     _check_csaf(sources)
+    _check_trackers(sources)
     mirror = {name: Path(path) for name, path in (data.get("mirror") or {}).items()}
     given_grid = data.get("grid") or {}
     grid = GridSettings(
@@ -142,6 +149,13 @@ def _check_csaf(sources: Mapping[str, SourceSettings]) -> None:
     urls = [feed.provider_metadata_url for feed in csaf.feeds]
     if len(set(urls)) != len(urls):
         raise SettingsError("settings invalid at sources.csaf_vex.feeds: two feeds read one publisher's metadata")
+
+
+def _check_trackers(sources: Mapping[str, SourceSettings]) -> None:
+    """Explicit over silent (Q85c): an enabled tracker names the releases it reads; none is assumed (Q366e)."""
+    for name in TRACKERS:
+        if sources[name].enabled and not sources[name].releases:
+            raise SettingsError(f"settings invalid at sources.{name}.releases: an enabled {name} source names its releases")
 
 
 def load_settings(home: str | Path | None = None) -> Settings:

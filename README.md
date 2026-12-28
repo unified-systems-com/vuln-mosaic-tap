@@ -43,6 +43,24 @@ directory, which core owns (`[data_directory]` in the manifest, `req-vuln-mosaic
 
 The refresh implements `run(self, ctx)` and reports only through the run report: one scope per enabled source (`source:cvelist`, `source:kev`, ...) and `grid:enrich` when the grid write is on, each with its own terminal status. A failed source is a failed scope and a stale one a partial scope, so a run with either concludes `partial` or `failed`, never `complete`. This needs tap 0.6.4; the floor is now tap 0.7.1 (`requires_tap = ">=0.7.1"`), whose `data_dir_stage` the whole-file sources stage through (tap#1760); v0.9.0 and earlier call `run(self)` and fail every run on 0.6.4.
 
+## Ubuntu and Debian security trackers
+
+Two sources read the distributions' own per-release status for each CVE the grid holds, and write it as VEX statements and ratings (`req-vuln-mosaic-distro-tracker`). Both are off by default. Each one names the releases it reads, and nothing defaults that list. They are set in `settings.json`, not in the run configuration:
+
+```json
+{
+  "sources": {
+    "ubuntu_cve_tracker": {"enabled": true, "releases": ["jammy", "noble", "esm-apps/jammy"]},
+    "debian_security_tracker": {"enabled": true, "releases": ["bookworm", "trixie"]}
+  }
+}
+```
+
+- `ubuntu_cve_tracker` fetches the Ubuntu CVE Tracker's file for each grid CVE, one at a time, from `git.launchpad.net`.
+- `debian_security_tracker` fetches the Debian tracker's JSON once per run, conditionally (about 18 MB gzipped), from `security-tracker.debian.org`.
+
+The tracker's own word (`deferred`, `ignored`, `postponed`, `no-dsa`, ...) is kept beside the OpenVEX status. That is how a reviewer tells "waiting on a fix" from "never" from "not affected". **Upgrade order:** these sources need compliance_core 0.9.11 or later. Upgrade compliance_core first.
+
 ## Configuring the refresh
 
 `vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 3, and all three settings are required. Nothing defaults any of them:

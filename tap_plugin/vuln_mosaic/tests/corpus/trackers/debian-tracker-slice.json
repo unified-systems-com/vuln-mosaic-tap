@@ -1,0 +1,233 @@
+{
+ "389-ds-base": {
+  "CVE-2012-0833": {
+   "description": "The acllas__handle_group_entry function in servers/plugins/acl/acllas.c in 389 Directory Server before 1.2.10 does not properly handled access control instructions (ACIs) that use certificate groups, which allows remote authenticated LDAP users with a certificate group to cause a denial of service (infinite loop and CPU consumption) by binding to the server.",
+   "releases": {
+    "bookworm": {
+     "fixed_version": "0",
+     "repositories": {
+      "bookworm": "2.3.1+dfsg1-1+deb12u1"
+     },
+     "status": "resolved",
+     "urgency": "unimportant"
+    },
+    "sid": {
+     "fixed_version": "0",
+     "repositories": {
+      "sid": "3.3.2-1"
+     },
+     "status": "resolved",
+     "urgency": "unimportant"
+    },
+    "trixie": {
+     "fixed_version": "0",
+     "repositories": {
+      "trixie": "3.1.2+dfsg1-1+deb13u1"
+     },
+     "status": "resolved",
+     "urgency": "unimportant"
+    }
+   },
+   "scope": "local"
+  }
+ },
+ "7zip": {
+  "CVE-2026-125742": {
+   "description": "7-Zip before 26.06 contains a heap out-of-bounds write vulnerability in the LZX decoder that lets attackers corrupt memory when a continuation CAB volume declares a smaller window. Attackers can entice victims to extract crafted multi-volume CAB archives, where a stale _pos value bypasses bounds checks, enabling arbitrary code execution.",
+   "releases": {
+    "bookworm": {
+     "nodsa": "Minor issue, revisit when spu is ready",
+     "nodsa_reason": "postponed",
+     "repositories": {
+      "bookworm": "22.01+really26.01+dfsg-0+deb12u1",
+      "bookworm-security": "22.01+really26.02+dfsg-0+deb12u1"
+     },
+     "status": "open",
+     "urgency": "not yet assigned"
+    },
+    "forky": {
+     "fixed_version": "26.06+dfsg-1",
+     "repositories": {
+      "forky": "26.06+dfsg-1"
+     },
+     "status": "resolved",
+     "urgency": "not yet assigned"
+    },
+    "sid": {
+     "fixed_version": "26.06+dfsg-1",
+     "repositories": {
+      "sid": "26.06+dfsg-1"
+     },
+     "status": "resolved",
+     "urgency": "not yet assigned"
+    },
+    "trixie": {
+     "nodsa": "Minor issue, will be fixed via spu",
+     "nodsa_reason": "",
+     "repositories": {
+      "trixie": "25.01+dfsg-1~deb13u2"
+     },
+     "status": "open",
+     "urgency": "not yet assigned"
+    }
+   },
+   "scope": "local"
+  },
+  "CVE-2026-130067": {
+   "description": "7-Zip File Manager before 26.03 fails to detect archive entry names padded with Unicode space characters, allowing attackers to bypass the deceptive file name warning in CPanel::IsVirus_Message. Attackers can craft archive entries like a PDF name followed by ideographic spaces and .hta to hide the real extension, executing script content via ShellExecuteExW when opened.",
+   "releases": {
+    "bookworm": {
+     "nodsa": "Issue in the Windows GUI; Unix build is CLI-only",
+     "nodsa_reason": "ignored",
+     "repositories": {
+      "bookworm": "22.01+really26.01+dfsg-0+deb12u1",
+      "bookworm-security": "22.01+really26.02+dfsg-0+deb12u1"
+     },
+     "status": "open",
+     "urgency": "not yet assigned"
+    },
+    "forky": {
+     "fixed_version": "26.03+dfsg-1",
+     "repositories": {
+      "forky": "26.06+dfsg-1"
+     },
+     "status": "resolved",
+     "urgency": "not yet assigned"
+    },
+    "sid": {
+     "fixed_version": "26.03+dfsg-1",
+     "repositories": {
+      "sid": "26.06+dfsg-1"
+     },
+     "status": "resolved",
+     "urgency": "not yet assigned"
+    },
+    "trixie": {
+     "repositories": {
+      "trixie": "25.01+dfsg-1~deb13u2"
+     },
+     "status": "open",
+     "urgency": "not yet assigned"
+    }
+   },
+   "scope": "local"
+  }
+ },
+ "adplug": {
+  "CVE-2026-110875": {
+   "description": "AdPlug through 2.4 contains a heap-based buffer overflow in CksmPlayer::update() in src/ksm.cpp that writes past the fixed databuf[2048] array without bounds checking. Attackers can supply a crafted .ksm module whose notes share one time slot to overflow the heap player object, causing memory corruption and denial of service.",
+   "releases": {
+    "bookworm": {
+     "repositories": {
+      "bookworm": "2.3.3+dfsg-2"
+     },
+     "status": "undetermined",
+     "urgency": "not yet assigned"
+    },
+    "forky": {
+     "repositories": {
+      "forky": "2.4+dfsg-2"
+     },
+     "status": "undetermined",
+     "urgency": "not yet assigned"
+    },
+    "sid": {
+     "repositories": {
+      "sid": "2.4+dfsg-2"
+     },
+     "status": "undetermined",
+     "urgency": "not yet assigned"
+    },
+    "trixie": {
+     "repositories": {
+      "trixie": "2.3.3+dfsg-2"
+     },
+     "status": "undetermined",
+     "urgency": "not yet assigned"
+    }
+   },
+   "scope": "local"
+  }
+ },
+ "dnsdist": {
+  "CVE-2023-44487": {
+   "description": "The HTTP/2 protocol allows a denial of service (server resource consumption) because request cancellation can reset many streams quickly, as exploited in the wild in August through October 2023.",
+   "releases": {
+    "bookworm": {
+     "repositories": {
+      "bookworm": "1.7.3-2"
+     },
+     "status": "open",
+     "urgency": "end-of-life"
+    },
+    "forky": {
+     "fixed_version": "1.8.2-2",
+     "repositories": {
+      "forky": "2.1.4-1"
+     },
+     "status": "resolved",
+     "urgency": "not yet assigned"
+    },
+    "sid": {
+     "fixed_version": "1.8.2-2",
+     "repositories": {
+      "sid": "2.1.4-1"
+     },
+     "status": "resolved",
+     "urgency": "not yet assigned"
+    },
+    "trixie": {
+     "fixed_version": "1.8.2-2",
+     "repositories": {
+      "trixie": "1.9.16-0+deb13u1",
+      "trixie-security": "2.1.4-1~deb13u1"
+     },
+     "status": "resolved",
+     "urgency": "not yet assigned"
+    }
+   },
+   "scope": "local"
+  }
+ },
+ "libosmocore": {
+  "CVE-2026-159424": {
+   "debianbug": 1159109,
+   "description": "Osmocom libosmocore through 1.14.2 contains an out-of-bounds read vulnerability in osmo_gsup_decode() in src/gsm/gsup.c that fails to verify information element lengths are at least one byte. A malicious GSUP peer can send a message ending in a zero-length CN Domain, RAT Type, or SM-RP element to read past the buffer in osmo-hlr, osmo-msc, or osmo-sgsn.",
+   "releases": {
+    "bookworm": {
+     "nodsa": "Minor issue; can be fixed in next update",
+     "nodsa_reason": "postponed",
+     "repositories": {
+      "bookworm": "1.7.0-3"
+     },
+     "status": "open",
+     "urgency": "not yet assigned"
+    },
+    "forky": {
+     "repositories": {
+      "forky": "1.14.2-1"
+     },
+     "status": "open",
+     "urgency": "not yet assigned"
+    },
+    "sid": {
+     "repositories": {
+      "sid": "1.14.2-1"
+     },
+     "status": "open",
+     "urgency": "not yet assigned"
+    },
+    "trixie": {
+     "nodsa": "Minor issue",
+     "nodsa_reason": "",
+     "repositories": {
+      "trixie": "1.11.0-2"
+     },
+     "status": "open",
+     "urgency": "not yet assigned"
+    }
+   },
+   "scope": "local"
+  }
+ }
+}
