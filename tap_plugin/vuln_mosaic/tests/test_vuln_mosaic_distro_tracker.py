@@ -374,7 +374,7 @@ class TestDebianWholeFile:
 # -- the plan -----------------------------------------------------------------------------------------------------
 
 
-def _ubuntu_plan(raw: bytes, cve: str, releases=UBUNTU_RELEASES, current=(), rated=None, held=None, observed=None):  # type: ignore[no-untyped-def]
+def _ubuntu_plan(raw: bytes, cve: str, releases=tuple(UBUNTU_RELEASES), current=(), rated=None, held=None, observed=None):  # type: ignore[no-untyped-def]
     record = parse_uct(raw, cve)
     claims, _ = vex_distro.ubuntu_claims(record, releases)
     return vex_distro.plan(
