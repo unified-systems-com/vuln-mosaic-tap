@@ -155,6 +155,9 @@ class TestUbuntuFile:
             scenario_uct() + b"jammy_examplelib: needed\n",  # stated twice, after the blank line ends the block
             scenario_uct().replace(b"Candidate: " + SCENARIO.encode(), b"Candidate: CVE-2099-0013"),
             b"\xff\xfe not utf-8",
+            # Review round 2 on #112: a status row the parser would otherwise skip, and so read as withdrawn.
+            scenario_uct().replace(b"jammy_examplelib:", b" jammy_examplelib:"),  # indented
+            scenario_uct().replace(b"\njammy_examplelib:", b"\n\njammy_examplelib:"),  # after a blank line
         ],
     )
     def test_a_file_that_cannot_be_placed_whole_is_refused(self, raw: bytes) -> None:

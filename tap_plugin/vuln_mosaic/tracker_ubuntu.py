@@ -33,6 +33,8 @@ _PRIORITY_PKG = re.compile(r"^Priority_([^\s:]+):\s*(\S*)\s*$")
 _PATCHES = re.compile(r"^Patches_([^\s:]+):\s*$")
 #: A per-package tag line (``Tags_<package>: ...``): metadata, not a status.
 _TAGS_PKG = re.compile(r"^Tags_[^\s:]+:")
+#: Any line shaped like a status row, wherever it sits: ``<release>_<package>: <status word>``, indented or not.
+_STATUS_SHAPED = re.compile(r"^\s*\S+_\S+:\s*(" + "|".join(re.escape(s) for s in sorted(STATUSES)) + r")(?:\s|\(|$)")
 
 @dataclass(frozen=True)
 class Row:
@@ -71,6 +73,8 @@ def parse_uct(raw: bytes, cve_id: str) -> UctRecord:
             package = None  # a blank line ends a Patches_ block
             continue
         if line[0].isspace():
+            if _STATUS_SHAPED.match(line):  # an indented status row would otherwise read as withdrawn (review round 2)
+                raise IntegrityError(f"line {number}: an indented status line: {line[:120]!r}")
             continue  # a continuation of the field above (a description line, an ``upstream:`` patch link)
         if (m := _CANDIDATE.match(line)) is not None:
             candidate = m.group(1)
@@ -88,6 +92,8 @@ def parse_uct(raw: bytes, cve_id: str) -> UctRecord:
         if _TAGS_PKG.match(line):
             continue
         if package is None:
+            if _STATUS_SHAPED.match(line):  # a status row outside a Patches_ block (after a blank line, say)
+                raise IntegrityError(f"line {number}: a status line outside a Patches_ block: {line[:120]!r}")
             continue  # another header (References:, Notes:, CVSS: ...): not ours to read
         suffix = f"_{package}:"
         if suffix not in line:

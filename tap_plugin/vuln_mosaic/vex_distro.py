@@ -85,7 +85,8 @@ DEBIAN_MEANING = {
 }
 UBUNTU_AUTHOR, DEBIAN_AUTHOR = "Ubuntu Security Team", "Debian Security Team"
 UBUNTU_ISSUER, DEBIAN_ISSUER = "Ubuntu", "Debian"
-UBUNTU_SCALE = "Ubuntu CVE Tracker priority (negligible, low, medium, high, critical)"
+#: The word is kept verbatim, so the label names the scale and does not promise its values (review round 2 on #112).
+UBUNTU_SCALE = "Ubuntu CVE Tracker priority"
 DEBIAN_SCALE = "Debian security tracker urgency"
 #: The words a tracker uses for "no rating yet". They are the absence of a rating, not a rating, so no node is
 #: written for them (three states, never two): Debian's urgency "not yet assigned", Ubuntu's "untriaged" priority.
