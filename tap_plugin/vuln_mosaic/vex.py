@@ -68,6 +68,7 @@ class Plan:
     withdrawn: int = 0
     skipped_no_vulnerability: int = 0
     skipped_unwritable: int = 0  # a claim the target types' own bounds cannot hold (review round 3)
+    skipped_dne: int = 0  # an Ubuntu tracker row for a package that does not exist in that release (DNE)
     ratings_current: int = 0
     ratings_withdrawn: int = 0
 

@@ -45,6 +45,7 @@ class EnrichResult:
     vex_withdrawn: int = 0
     alas_retirement_not_planned: bool = False  # the removed alas source's claims could not be read: scope partial
     csaf_vex_not_planned: bool = False  # the CSAF VEX plan could not be made: the statements scope is partial
+    trackers_not_planned: list[str] = field(default_factory=list)  # distribution trackers whose plan could not be made
 
 
     @property

@@ -33,12 +33,23 @@ from tap_plugin.vuln_mosaic.progress import (
     NOT_ATTEMPTED,
     RETIRE_ALAS,
     STATEMENTS,
+    TRACKER_PLANS,
     Progress,
     source_phase,
 )
 from tap_plugin.vuln_mosaic.refresh import ORDER, run_refresh
 from tap_plugin.vuln_mosaic.settings import Settings, SettingsError, load_settings
-from tap_plugin.vuln_mosaic.sources import csaf_vex, cvelist, epss, ghsa, kev, nvd, osv
+from tap_plugin.vuln_mosaic.sources import (
+    csaf_vex,
+    cvelist,
+    debian_security_tracker,
+    epss,
+    ghsa,
+    kev,
+    nvd,
+    osv,
+    ubuntu_cve_tracker,
+)
 
 from tap_cares.collectors.base import CollectorBase
 from tap_cares.collectors.config import CollectorConfig
@@ -75,6 +86,8 @@ _HOSTS = {
     "nvd": nvd.HOSTS,
     "osv": osv.HOSTS,
     "ghsa": ghsa.HOSTS,
+    "ubuntu_cve_tracker": ubuntu_cve_tracker.HOSTS,
+    "debian_security_tracker": debian_security_tracker.HOSTS,
 }
 
 
@@ -344,6 +357,7 @@ def _declared_scopes(settings: Settings) -> dict[str, Scope]:
         phases.extend((GRID_ENRICH, RETIRE_ALAS))
         if settings.sources["csaf_vex"].enabled:
             phases.append(CSAF_PLAN)
+        phases.extend(phase for name, phase in TRACKER_PLANS.items() if settings.sources[name].enabled)
         phases.append(STATEMENTS)
     return {phase: _scope(phase) for phase in phases}
 

@@ -64,6 +64,7 @@ Three consequences shape v0:
 | req-vuln-mosaic-alas | [Amazon Linux Security Center](#amazon-linux-security-center) | Retired | Removed 2026-12-11 (Q51b): Amazon Linux's claims come from `req-vuln-mosaic-csaf-vex`, and the claims this source left are withdrawn (`-csaf-vex-9`) |
 | req-vuln-mosaic-alas-vex | [Amazon Linux Statuses As VEX Statements](#amazon-linux-statuses-as-vex-statements) | Retired | Removed 2026-12-11 with its source (Q51b); the statement shapes live on in `req-vuln-mosaic-csaf-vex` |
 | req-vuln-mosaic-csaf-vex | [CSAF VEX Feeds](#csaf-vex-feeds) | Implemented | A publisher's CSAF 2.0 VEX documents for the CVEs the grid holds, each checked against its SHA-512, written as VEX statements (a fixed source with the binary package names its document pairs with it) and a CVSS rating; replaced the removed `alas` source, whose remaining claims it withdraws |
+| req-vuln-mosaic-distro-tracker | [Distribution Security Trackers](#distribution-security-trackers) | Implemented | The Ubuntu CVE Tracker (one file per grid CVE) and the Debian security tracker's JSON (one conditional whole file) as VEX statements per CVE, release and source package, with the tracker's own word kept, and the distribution's priority or urgency as ratings, a per-product one scoped to its stream; releases named by the operator |
 | req-vuln-mosaic-mirror | [The Operator Mirror](#the-operator-mirror) | Implemented | No-egress fallback: an artifact copy plus a sha256 manifest, verified before use |
 | req-vuln-mosaic-fips | [FIPS Declaration](#fips-declaration) | Implemented | `[fips]` table; stdlib crypto uses the image's OpenSSL; git's TLS path to be verified |
 | req-vuln-mosaic-corpus | [The Corpus Proof](#the-corpus-proof) | Implemented | Tests from real committed records, an egress-blocked run and a negative test per fail-closed path |
@@ -93,7 +94,7 @@ All operator choices live in one file, `<home>/settings.json`, on the operator's
 
 `tap_plugin/vuln_mosaic/schemas/settings.schema.json` (with a description on the top level and on every property) defines:
 
-- `sources`: an object keyed by source name (`cvelist`, `kev`, `epss`, `nvd`, `osv`, `ghsa`). Each entry has `enabled` (boolean), `max_age_days` (positive integer, default 3, the same default grype-tap uses), and for `cvelist` a `mode` of `wanted` (the default) or `full`; for `osv` an `ecosystems` array of ecosystem names, each of which must appear in the bucket's `ecosystems.txt` and match `^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,63}$`; anything else is refused at settings validation (a name can never contain `/` or `..`, because it becomes a directory name).
+- `sources`: an object keyed by source name (`cvelist`, `kev`, `epss`, `nvd`, `osv`, `ghsa`, `csaf_vex`, `ubuntu_cve_tracker`, `debian_security_tracker`); the two trackers also take a required `releases` list when enabled (`req-vuln-mosaic-distro-tracker`). Each entry has `enabled` (boolean), `max_age_days` (positive integer, default 3, the same default grype-tap uses), and for `cvelist` a `mode` of `wanted` (the default) or `full`; for `osv` an `ecosystems` array of ecosystem names, each of which must appear in the bucket's `ecosystems.txt` and match `^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,63}$`; anything else is refused at settings validation (a name can never contain `/` or `..`, because it becomes a directory name).
 - `immediate_fetch`: boolean, default `false` (`req-vuln-mosaic-lookup`).
 - `mirror`: an object keyed by source name whose values are directory paths (`req-vuln-mosaic-mirror`).
 
@@ -653,6 +654,146 @@ The pure reader is `csaf.py`; `sources/csaf_vex.py` fetches into the store `stor
 | req-vuln-mosaic-csaf-vex-9 | The Removed Source's Claims Are All Withdrawn | Implemented | Every grid write reads vuln_mosaic's current `alas` statements (`["alas", …]`) and ratings (`alas:<CVE>`) and re-sends each withdrawn, with every owned field as stored and no edge, whichever sources are enabled. A claim a CSAF document replaced and a claim none replaced are both withdrawn; the CSAF claim that replaced one stays current. No other key is touched. Once none is current, nothing is sent. A read that fails withdraws nothing, names why and leaves `grid:statements` partial. A settings file that still names `sources.alas` is refused with a message naming `csaf_vex`. | George via atc2, Q51b, 2026-12-11. `::TestRetirement`, `::TestHook::test_off_writes_no_csaf_claim_and_still_retires_the_alas_ones`, `::TestSettings::test_the_removed_alas_key_is_refused_by_name`, `::test_the_cut_over_lands_on_a_real_grid` |
 | req-vuln-mosaic-csaf-vex-11 | A Fixed Source Carries The Binary Names Its Document Pairs With It | Implemented | A fixed statement's `binary_packages` is the sorted names of the fixed binaries that share a `vendor_fix` entry, a platform, a repository and a version-release with its source, each name once whatever its architectures; `[]` when there are none. A binary at another version-release, or one two of the entry's sources could claim, is named on no statement. Every other status carries `null`. The names leave the statement key unchanged and a withdrawal keeps them. Issue #101's scenario (CVE-2099-0009: widget with widget-tools and widget-headers) gives widget's fixed statement those names and its affected statement `null`, and lands on a real grid with no `computing_core__package` node and no `DERIVES_FROM_SOURCE_PACKAGE` edge. On Amazon's own documents, openssh names its nine binaries and not `pam_ssh_agent_auth`, no kernel names its livepatch, and three Java sources in one advisory each keep only their own binaries. | George via atc2, Q194a, 2026-12-16. Issue# 101 - vuln-mosaic-tap. Needs compliance_core >= 0.9.9 (`req-compliance-core-vex-statement-12`). `tests/test_vuln_mosaic_csaf_binaries.py` |
 
+### Distribution Security Trackers
+
+----
+RID: `req-vuln-mosaic-distro-tracker`
+
+Status: `Implemented`
+
+A scanner often reports a package in an Ubuntu- or Debian-based image as vulnerable with no fix version. That one state covers very different situations:
+
+- the distribution is working on a fix;
+- it has deferred the fix;
+- it has decided not to fix;
+- its build is not affected.
+
+Each distribution's security tracker says which, per CVE, release and source package, with its own priority. Without that, a finding waiting on a patch cannot be told from one that will never get one (vuln-mosaic-tap#111). Two sources read the trackers and write what they say as the same VEX statement, package stream and rating shapes the CSAF reader writes (`req-vuln-mosaic-csaf-vex`).
+
+**Which feed (George via atc2, Q365a/b, 2026-12-28).** Every feed was read on 2026-12-28.
+
+- Neither distribution publishes CSAF.
+- Canonical's OpenVEX folds `needs-triage` and `deferred` into `under_investigation`, and folds `needed` and `ignored` into `affected`.
+- Both distributions' OSV and OVAL feeds keep only affected and fixed.
+
+So none of them can say what this requirement is for. Two feeds keep every word:
+
+- **Ubuntu: the Ubuntu CVE Tracker's own text, one file per CVE.**
+  - URL: `https://git.launchpad.net/ubuntu-cve-tracker/plain/<dir>/<CVE>`, where `<dir>` is `active`, `retired` or `ignored`. A file was about 5 KB and took 0.65 to 0.8 s.
+  - It is preferred to the Ubuntu Security API's per-CVE JSON for two reasons. The API took 6 to 18 s on a cache miss and sent no ETag. It also does not carry the per-package `Priority_<package>` override.
+  - Fetches are targeted, per CVE, never the whole tracker, because pulling the whole of Ubuntu's data is slow.
+- **Debian: the security tracker's JSON, `https://security-tracker.debian.org/tracker/data/json`.**
+  - Debian has no per-CVE machine-readable status: the per-CVE and per-package pages are HTML, and the JSON ignores a `cve` parameter.
+  - The file is 17,980,343 bytes gzipped and 105,020,675 bytes expanded. It is regenerated about hourly, answers `If-Modified-Since` with 304, and sends no ETag.
+  - It is fetched once per run, conditionally. Only the grid's CVEs on the listed releases are planned from it.
+
+**Terms (Q366d).** Neither tracker states a data licence: the UCT repository's tooling is GPL-3.0-only, and the Debian tracker repository has no licence file. Neither publishes a rate limit or fair-use figure. The data is used locally and is not redistributed beyond the instance. That is recorded here, as for OSV and GHSA.
+
+#### Implementation
+
+**Ubuntu** (`sources/ubuntu_cve_tracker.py`, `tracker_ubuntu.py`, store `stores/ubuntu_cve_tracker.sqlite`).
+
+- **What is fetched.** One GET per CVE the grid holds (`req-vuln-mosaic-wanted-7`); a GHSA or MAL id is never asked for.
+- **Finding the file.** A file moves between the three directories over its life, so its directory is found, not derived. The directory it was last served from is tried first, then the others in the order `active`, `retired`, `ignored`. A CVE is `absent` only when all three answer 404, and only then are its claims withdrawn.
+- **Other answers.** Any other error keeps the held copy and withdraws nothing. The CVE is an incomplete item, as for NVD (vuln-mosaic-tap#106).
+- **Refusal.** A 403 or 429 stops the source for the run.
+- **Re-reading.** A held file, or a CVE found absent, is read again only once its last check is older than `max_age_days`.
+- **Pacing.** Requests go one at a time with no pacing (George, Q366a). There is therefore no new run-configuration key, and the configuration stays at version 3.
+- **Parsing** (`parse_uct`). The parser reads:
+  - `Candidate:`, which must equal the CVE asked for;
+  - `Priority:`, and `Priority_<package>:` overrides;
+  - inside each `Patches_<package>:` block, every `<release>_<package>: <status> (<note>)` line.
+
+  Other headers and indented continuation lines are left alone. A status line that does not parse, a word outside the tracker's nine (`DNE`, `ignored`, `not-affected`, `needs-triage`, `needed`, `in-progress`, `deferred`, `pending`, `released`; its README, "Package Status"), a (release, package) stated twice, or a file for another CVE is quarantined whole, and the held copy is kept. A skipped line would read as the tracker taking that claim back.
+
+**Debian** (`sources/debian_security_tracker.py`, `tracker_debian.py`, whole file `files/debian_security_tracker/<build>/tracker.json.gz` with `current`).
+
+- **Fetching.** One GET with `Accept-Encoding: gzip` and, once a build is held, `If-Modified-Since`. A 304 advances `checked_at` only.
+- **Bounds (Q366b).** The download is refused past 72,000,000 bytes, and the parse past 420,000,000 expanded bytes: about four times the measured file.
+- **Publishing.** The file is kept as received and swapped in by staged swap (`req-vuln-mosaic-store`) only after its whole shape checks out. Every release entry must carry a status of `resolved`, `open` or `undetermined`, text urgency, and a `fixed_version` when resolved. Any other shape refuses the file, and the held build keeps serving.
+- **Memory.** One whole parse peaked at about 405 MiB resident in the tap-web container and took 1.1 s (measured 2026-12-28). A streaming parse was not built: the stdlib has none, and the run is short.
+
+**Claims** (`vex_distro.py`). Each claim is one `compliance_core__compliance_vex_statement`:
+
+- It is keyed `["ubuntu-uct", CVE, release key, source package, word]` or `["debian-tracker", CVE, codename, source package, word]`. Neither tracker gives a statement id, so the claim is the key (Q23c).
+- It has an `ASSESSES_COMPLIANCE_VULNERABILITY` edge by `vuln_id`, and a `SCOPED_TO_COMPLIANCE_VEX_PRODUCT` edge to a `computing_core__package_stream` (`role: product`).
+- `status` is the OpenVEX word, and the tracker's own word is kept in the key and in `status_notes`.
+- `justification` is null: the trackers give a note, never a label, and none is inferred from the note.
+- `action_statement` carries the tracker's own definition of the word, plus the note or the fixed version. `impact_statement` carries the not-affected definition and note.
+- `author` is `Ubuntu Security Team` or `Debian Security Team`.
+- `stated_at`, `revised_at` and `binary_packages` are null: neither tracker gives an instant for a claim, or pairs binaries with a source.
+
+The tracker words map as follows.
+
+| Tracker | Word | OpenVEX `status` |
+| --- | --- | --- |
+| Ubuntu | `released` | `fixed` |
+| Ubuntu | `not-affected` | `not_affected` |
+| Ubuntu | `needs-triage` | `under_investigation` |
+| Ubuntu | `needed`, `in-progress`, `pending`, `deferred`, `ignored` | `affected` |
+| Ubuntu | `DNE` | nothing written; counted (Q366e) |
+| Debian | `fixed` (`resolved`, a version) | `fixed` |
+| Debian | `not-affected` (`resolved`, `fixed_version` `"0"`) | `not_affected` |
+| Debian | `undetermined` | `under_investigation` |
+| Debian | `ignored`, `postponed` (from `nodsa_reason`), `no-dsa` (a `nodsa` note with no reason), `end-of-life` (urgency), `unfixed` (any other `open`) | `affected` |
+
+`resolved` and `undetermined` take precedence over a `nodsa` note. `<removed>` reads as `unfixed`, because the JSON cannot tell the two apart (Q366e).
+
+**Streams.** A stream is `(deb, codename, repository, source package)`; both trackers speak source packages (`req-computing-core-package-stream`).
+
+- **Codename.** It is the tracker's own spelling (`jammy`, `bookworm`). Ubuntu's and Debian's codenames do not collide.
+- **Repository.** It is `archive` for a release's main archive, a stated token, never empty (George, Q366e). For an Ubuntu key with a pocket it is the pocket: `esm-infra/focal` is `(focal, esm-infra)`, `fips-updates/jammy` is `(jammy, fips-updates)`, and the older `trusty/esm` is `(trusty, esm)`.
+- **Locator.** It is `deb:ubuntu/<release key>/<package>` or `deb:debian/<codename>/<package>`, so the distribution is named on the edge.
+
+Joining a host's installed package to a stream is the reader's (fedramp-20x-vdr-tap#150: release tokens and the deb repository default). A binary named unlike its source reaches its source's stream only through `DERIVES_FROM_SOURCE_PACKAGE` (vuln-mosaic-tap#102).
+
+**Ratings (George, Q365c).** All ratings go through the shared builder (`req-vuln-mosaic-ratings`).
+
+- **Ubuntu's CVE-wide `Priority:`** is one `compliance_vulnerability_rating`, keyed `ubuntu-uct:<CVE>`. Its issuer is `Ubuntu`, and its scale is `Ubuntu CVE Tracker priority (negligible, low, medium, high, critical)`.
+- **Per-product ratings.** A `Priority_<package>:` override, and Debian's urgency per package and release, are ratings of one product. Each is its own rating, keyed `ubuntu-uct:<CVE>:<release key>:<package>` or `debian-tracker:<CVE>:<codename>:<package>`. Each is scoped to its stream by compliance_core's `SCOPED_TO_COMPLIANCE_RATED_PRODUCT`, with the stream's locator. A rating with no such edge is about the CVE as a whole.
+- **No rating yet.** `not yet assigned` (Debian) and `untriaged` (Ubuntu) are the trackers' words for no rating yet, so they write no node.
+
+**Releases (Q366e).** `releases` is required and not empty for an enabled tracker, and nothing defaults it.
+
+- A claim, or a per-product rating, on a release not listed is not written.
+- One already written is withdrawn the next time its CVE is read, as a claim no longer made.
+- Ubuntu's `upstream` and `devel` keys are read only if listed.
+
+**Withdrawal.** A current statement or rating of a tracker is withdrawn only when all of these hold:
+
+- the tracker was read whole for its CVE: a held or absent Ubuntu file, or a held Debian file, which covers every grid CVE;
+- this run's vulnerability read returned the CVE;
+- the claim is no longer made.
+
+A statement is re-sent with every field as stored and `state: withdrawn`. Another tracker's keys, the CSAF keys and the CNA keys are never touched.
+
+**Wiring.**
+
+- **Plans.** `gridwrite.enrich_grid` adds each enabled tracker's plan to the run's one statements batch, with its own scope: `grid:ubuntu_cve_tracker_plan`, `grid:debian_security_tracker_plan`. A plan that cannot be made writes nothing for that tracker, names why, and fails its scope. Everything else still lands.
+- **Run order.** The two sources run last in the refresh order.
+- **Egress hosts.** `git.launchpad.net` and `security-tracker.debian.org`.
+- **Mirror.** None in this version (Q366e). `mirror.<source>` is refused by the schema.
+- **Dependency.** `compliance_core` >= 0.9.11 is a declared dependency for `SCOPED_TO_COMPLIANCE_RATED_PRODUCT` (`req-compliance-core-vulnerability-rating-9`). This is a breaking upgrade order: a grid upgrades compliance_core first.
+
+#### Acceptance Criteria
+
+| ACID | Title | Status | Description | Notes |
+| --- | --- | :---: | --- | --- |
+| req-vuln-mosaic-distro-tracker-1 | Off By Default; Releases Named | Implemented | A default install fetches neither tracker. Enabled with no `releases`, an empty list, or a release that is not a lower-case key (a trailing newline included), the settings are refused naming the key. A mirror for either is refused. | `tests/test_vuln_mosaic_distro_tracker.py::TestSettings` |
+| req-vuln-mosaic-distro-tracker-2 | Ubuntu: The Grid's CVEs, One File Each | Implemented | Only the CVE ids the grid read returns are requested, one file each; a GHSA or MAL id never is; a held file is read again only once its check is older than `max_age_days`. | `::TestUbuntuPerCve` |
+| req-vuln-mosaic-distro-tracker-3 | Ubuntu: The Directory Is Found; Absent Only On Three 404s | Implemented | A file moved from `active/` to `retired/` is found and its directory kept, then tried first. Three 404s make the CVE `absent`. Any other answer keeps the held copy and marks the CVE incomplete. A 403 or 429 stops the source. A file that cannot be read whole is quarantined and the held copy kept. | George, Q366a. `::TestUbuntuPath` |
+| req-vuln-mosaic-distro-tracker-4 | Ubuntu: Every Word Verbatim | Implemented | Each of the tracker's words maps as the table says, with the word in the key and notes. DNE writes nothing and is counted. An unknown word, an unparseable status line, a row stated twice, a file for another CVE or one that is not UTF-8 is refused whole. A `Priority_<package>` override is read. | George, Q366e (DNE). `::TestUbuntuFile` |
+| req-vuln-mosaic-distro-tracker-5 | Debian: One Conditional Whole File | Implemented | The file is published after its shape checks out, and the next request carries `If-Modified-Since`. A 304 advances `checked_at` only. A malformed file leaves the held build serving. A download declared past 72,000,000 bytes is refused before it is read. | George, Q365b, Q366b. `::TestDebianWholeFile` |
+| req-vuln-mosaic-distro-tracker-6 | Debian: Every Tag Verbatim | Implemented | On real entries: postponed, ignored, no-dsa, unfixed, undetermined, not-affected, end-of-life and fixed map as the table says. Resolved and undetermined take precedence over a no-dsa note. A changed shape refuses the whole file. An expansion past the bound is refused. The bounds are the ruled ones. | `::TestDebianFile` |
+| req-vuln-mosaic-distro-tracker-7 | Only Listed Releases; A Dropped Release Withdraws | Implemented | Claims on releases not listed (`upstream` included) are not written. Dropping a listed release withdraws its current claims. | George, Q366e. `::TestReleaseFilter` |
+| req-vuln-mosaic-distro-tracker-8 | Streams By Codename, Repository And Source Package | Implemented | A release key splits into codename and repository (`archive`, or the pocket). Each claim scopes to `(deb, codename, repository, source package)` with the distribution's locator and `role: product`. | George, Q366e (`archive`). `::TestStreams` |
+| req-vuln-mosaic-distro-tracker-9 | Priority And Urgency As Ratings | Implemented | Ubuntu's priority is one rating of the whole CVE, with no product edge. A `Priority_<package>` override and Debian's urgency are each their own rating, scoped to their stream with its locator. `not yet assigned` and `untriaged` write none. A rating no longer published is withdrawn. | George, Q365c. Needs compliance_core >= 0.9.11. `::TestRatings` |
+| req-vuln-mosaic-distro-tracker-10 | A Changed Word Withdraws And Rewrites | Implemented | A changed word withdraws the old statement, with every field as stored, and writes the new one. A CVE not observed or not held is left alone. Another tracker's keys are never touched. | Q23c. `::TestWithdrawal` |
+| req-vuln-mosaic-distro-tracker-11 | One Batch, Its Own Scope | Implemented | Enabled, both trackers' statements, streams and ratings join the one statements batch with refs that cannot collide. A failed grid read plans nothing, names why, and records the tracker as not planned. Off, nothing of them is read or written. The scope is declared only when the tracker is enabled. | `::TestHook` |
+| req-vuln-mosaic-distro-tracker-12 | The Issue Scenario Lands On A Real Grid | Implemented | CVE-2099-0012 / `examplelib`: Ubuntu `deferred` with priority `low` on jammy, Debian 12 `ignored` with a note and urgency `low`. Through `grift_import`, the grid holds both statements with their words and notes, Ubuntu's rating of the whole CVE and Debian's urgency scoped to the `(deb, bookworm, archive, examplelib)` stream. A rerun keeps one node each, and a change to `released` withdraws `deferred`. | Issue# 111 - vuln-mosaic-tap. `::test_the_issue_scenario_lands_on_a_real_grid` |
+| req-vuln-mosaic-distro-tracker-13 | One Host Each | Implemented | Each source's egress is one host, and a redirect off it is refused. | `::TestEgress` |
+| req-vuln-mosaic-distro-tracker-14 | Real Records In The Corpus | Implemented | The parsers are tested on two real Ubuntu tracker files (one active, one retired) and a slice of the real Debian JSON, committed under `tests/corpus/trackers`. | Read 2026-12-28. |
+
 ### The Operator Mirror
 
 ----
@@ -905,7 +1046,7 @@ max_bytes = 12884901888
 ```
 
 - **`durability = "state"`.** The stores, the git clones and the whole-file datasets can all be fetched again, and on their own would be a cache. The directory also holds what nothing can re-create: the operator's `settings.json` (`req-vuln-mosaic-settings`), the consumers' wanted lists (`wanted/<consumer>.json`), and the ids a missed read queued (the stores' `wanted` table and `spool/`, `req-vuln-mosaic-wanted`). Core's rule is that a directory holding both is `"state"` (`req-tap-plugin-datadir-manifest`), so that is what is declared. Two consequences follow from core's mount gate: an instance with no plugin data volume refuses to boot while this plugin is installed, naming it; and core writes no `CACHEDIR.TAG`, so a backup does not skip the settings and the lists. Issue# 25 - vuln-mosaic-tap asked for `"cache"` and for the plugin to keep working, ephemerally, with no volume; the spec review's note on that issue and the contents of the directory say `"state"`, and the core spec wins, so that part of the issue is not met. Moving the settings and the wanted lists out of the directory would make it a cache again; that is not designed here.
-- **`max_bytes` = 12 GiB**, the size with every source on and every OSV ecosystem held. Measured 2026-12-05 from the OSV bucket's own `Content-Length` headers: the 48 `all.zip` files that `ecosystems.txt` lists total 3,645,787,854 bytes, the largest (Chainguard) 1,283,588,570. Two builds of each are kept and one is staged at a time, so OSV peaks at 2 × 3.65 GB + 1.28 GB, about 8.6 GB. The rest: `cvelist` in full mode about 0.7 GB (the inference in `req-vuln-mosaic-store`, not measured), the two blobless clones 11 MB and 48 MB before the blobs of wanted records, KEV 1.7 MB and EPSS 2.9 MB a build (EPSS *measured* 2026-12-05: 2,938,242 bytes). That is about 9.4 GB, and 12 GiB leaves room for growth. Not measured: the NVD store, and the GHSA store with every advisory wanted. With the default settings (wanted-mode `cvelist`, KEV, EPSS) the directory holds tens of megabytes. Core records and reports the figure and enforces nothing (`req-tap-plugin-datadir-size-use`).
+- **`max_bytes` = 12 GiB**, the size with every source on and every OSV ecosystem held. Measured 2026-12-05 from the OSV bucket's own `Content-Length` headers: the 48 `all.zip` files that `ecosystems.txt` lists total 3,645,787,854 bytes, the largest (Chainguard) 1,283,588,570. Two builds of each are kept and one is staged at a time, so OSV peaks at 2 × 3.65 GB + 1.28 GB, about 8.6 GB. The rest: `cvelist` in full mode about 0.7 GB (the inference in `req-vuln-mosaic-store`, not measured), the two blobless clones 11 MB and 48 MB before the blobs of wanted records, KEV 1.7 MB and EPSS 2.9 MB a build (EPSS *measured* 2026-12-05: 2,938,242 bytes). That is about 9.4 GB, and 12 GiB leaves room for growth. The Debian security tracker, when enabled, adds two builds of about 18 MB gzipped (measured 2026-12-28) and one stage; the Ubuntu tracker store holds about 5 KB per grid CVE (`req-vuln-mosaic-distro-tracker`). Not measured: the NVD store, and the GHSA store with every advisory wanted. With the default settings (wanted-mode `cvelist`, KEV, EPSS) the directory holds tens of megabytes. Core records and reports the figure and enforces nothing (`req-tap-plugin-datadir-size-use`).
 - **No `executes`.** The plugin runs the image's `git`, never a program from its directory, and marks no file in it executable. `git init` would copy its sample hooks, which carry the executable bit, so the bare repositories are created from an empty template (`--template=`); hooks were already off (`core.hooksPath=/dev/null`).
 
 **The path.** `tap_plugin/vuln_mosaic/home.py` `resolve_home(home=None)` returns `tap_plugins.data_dir("vuln_mosaic")`: no environment variable, no default. An explicit `home` argument is still honoured, for the tests and for the Django-free functions that are handed a directory (`run_refresh(home)`, `get_cve(..., home=...)`). The one exception is staging: a whole-file source always stages through core (`req-vuln-mosaic-store`), so with a `home` that is not core's directory those sources fail with `StagingError` and the record sources run as before. Core creates the directory at boot; the plugin never creates it. When core cannot hand it out (the directory is not provisioned, or the volume is missing or fails its mount test), the accessor raises `PluginDataDirectoryError` and each surface says so in its own terms: the collector's run ends failed with `HOME_UNAVAILABLE` before any scope is declared and fetches nothing, its self-test reports `HOME_UNAVAILABLE` as `misconfigured`, the two management commands exit with the reason, and a read function called without `home` raises (the CVE panel already turns a failed read into "Not observed"). A missing directory is a broken instance, not an empty store, so it is never answered *not fetched*.

@@ -21,7 +21,7 @@ from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, facts_for, plan_patch
 from tap_plugin.vuln_mosaic.ids import validate_vuln_id
 from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED, run_cache
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
-from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, Progress
+from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, TRACKER_PLANS, Progress
 from tap_plugin.vuln_mosaic.settings import Settings
 
 PAGE = 500  # nodes per read: each carries every enrichable field
@@ -50,6 +50,8 @@ _SITE_CSAF_SKIPPED_NO_VULN = "fbad"
 _SITE_BUDGET_REACHED = "efb6"
 _SITE_NO_TYPE_READABLE = "a66a"
 _SITE_CSAF_SOURCE_UNRESOLVED = "8e52"
+_SITE_TRACKER_UNPLANNED = "2f61"
+_SITE_TRACKER_SKIPPED_UNWRITABLE = "8a3b"
 
 
 def _problem(
@@ -340,6 +342,8 @@ def enrich_grid(
         progress.end(GRID_ENRICH, COMPLETE)
     _retire_alas(execute, out, progress)
     _add_csaf_vex(settings, home, execute, out, progress)
+    for tracker_source in TRACKER_PLANS:
+        _add_tracker(tracker_source, settings, home, execute, out, progress)
     return out
 
 
@@ -433,3 +437,44 @@ def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichR
             f"csaf_vex: {plan.skipped_no_vulnerability} statement(s) skipped: their CVE has no compliance_vulnerability node",
         )
     progress.end(CSAF_PLAN, COMPLETE)
+
+
+def _add_tracker(source: str, settings: Settings, home: Path, execute: Execute, out: EnrichResult, progress: Progress) -> None:
+    """One distribution tracker's statements and ratings (req-vuln-mosaic-distro-tracker), all or nothing: a plan
+    that cannot be made adds nothing and names why, and everything else still lands."""
+    if not settings.sources[source].enabled:
+        return
+    from tap_plugin.vuln_mosaic import vex_distro
+
+    tracker = vex_distro.UBUNTU if source == "ubuntu_cve_tracker" else vex_distro.DEBIAN
+    phase = TRACKER_PLANS[source]
+    progress.begin(phase, f"Building the {source} statements and ratings, and the withdrawals of claims no longer made.")
+    try:
+        plan = vex_distro.plan_from_store(tracker, home, settings, execute, progress)
+    except Exception as exc:  # unread means unknown: nothing is written or withdrawn on a guess
+        _problem(
+            out, progress, _SITE_TRACKER_UNPLANNED, "DISTRO_TRACKER_PLAN_SKIPPED",
+            f"{source}: no statement or rating was written: {type(exc).__name__}: {str(exc)[:160]}",
+        )
+        out.trackers_not_planned.append(source)
+        progress.end(phase, FAILED, reason=f"{source}_not_planned")
+        return
+    for envelope in plan.envelopes:
+        (out.grift_edges if envelope["entity"]["entity_type"] == "edge" else out.grift_nodes).append(envelope)
+    out.vex_current += plan.written
+    out.vex_withdrawn += plan.withdrawn
+    out.ratings_current += plan.ratings_current
+    out.ratings_withdrawn += plan.ratings_withdrawn
+    for label, value in (
+        ("vex_current", out.vex_current),
+        ("vex_withdrawn", out.vex_withdrawn),
+        ("ratings_current", out.ratings_current),
+        ("ratings_withdrawn", out.ratings_withdrawn),
+    ):
+        progress.set(label, value)
+    if plan.skipped_unwritable:
+        _problem(
+            out, progress, _SITE_TRACKER_SKIPPED_UNWRITABLE, "DISTRO_TRACKER_STATEMENTS_SKIPPED",
+            f"{source}: {plan.skipped_unwritable} statement(s) skipped: a package name longer than the stream holds",
+        )
+    progress.end(phase, COMPLETE)

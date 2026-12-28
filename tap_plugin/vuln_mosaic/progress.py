@@ -41,6 +41,11 @@ GRID_READ = "grid:read_ids"
 GRID_ENRICH = "grid:enrich"
 RETIRE_ALAS = "grid:retire_alas"
 CSAF_PLAN = "grid:csaf_vex_plan"
+#: The distribution trackers' plans (req-vuln-mosaic-distro-tracker), one scope each.
+TRACKER_PLANS = {
+    "ubuntu_cve_tracker": "grid:ubuntu_cve_tracker_plan",
+    "debian_security_tracker": "grid:debian_security_tracker_plan",
+}
 STATEMENTS = "grid:statements"
 
 
