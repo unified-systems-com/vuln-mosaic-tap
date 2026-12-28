@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.5](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.4...v0.14.5) (2026-12-28)
+
+
+### Features
+
+* Ubuntu and Debian security trackers as VEX statements and ratings ([#112](https://github.com/unified-systems-com/vuln-mosaic-tap/issues/112)) ([e6c494b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/e6c494b9ff566e18ea7f93be0f07e2268b025365))
+
 ## [0.14.4](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.3...v0.14.4) (2026-12-17)
 
 
