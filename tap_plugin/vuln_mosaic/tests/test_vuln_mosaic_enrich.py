@@ -136,14 +136,15 @@ def test_an_unobserved_node_gets_everything(home) -> None:  # enrich-2
 
 
 def test_what_the_node_has_is_never_overwritten(home) -> None:  # enrich-2
-    current = {**EMPTY, "title": "scanner title", "cwes": [], "record_url": "theirs"}
+    current = {**EMPTY, "title": "scanner title", "cwes": ["CWE-1"], "record_url": "theirs"}
     patch = plan_patch(current, FACTS)
     assert "title" not in patch and "cwes" not in patch and "record_url" not in patch
-    assert patch["description"] == "D", "an empty list is an observed fact too, but a missing one is filled"
+    assert patch["description"] == "D", "a missing fact is filled"
 
 
-def test_an_observed_empty_cwe_list_is_not_replaced() -> None:  # enrich-2
-    assert "cwes" not in plan_patch({**EMPTY, "cwes": []}, FACTS)
+def test_an_empty_cwe_list_is_unobserved_and_filled() -> None:  # enrich-2, VM-24
+    assert plan_patch({**EMPTY, "cwes": []}, FACTS)["cwes"] == ["CWE-79"]
+    assert "cwes" not in plan_patch(EMPTY, {**FACTS, "cwes": []}), "an empty list is never written"
 
 
 def test_the_cvss_group_is_written_whole_or_not_at_all() -> None:  # enrich-2
@@ -309,7 +310,7 @@ def run_write(grid, home, settings=None, facts=_facts, overwrite=(), limit=None)
 
 @pytest.mark.spec("req-vuln-mosaic-enrich-24")
 def test_only_nodes_with_something_to_add_are_patched_with_their_version(home) -> None:  # enrich-5
-    grid = Grid([_row(1), _row(2, ver=7, title="kept", cwes=[])])
+    grid = Grid([_row(1), _row(2, ver=7, title="kept", cwes=["CWE-1"])])
     out = run_write(grid, home)
     ops = [op for batch, _ in grid.batches for op in batch]
     assert len(ops) == 1, "an update of the one node; a node with nothing to add is not touched"
