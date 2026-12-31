@@ -373,6 +373,8 @@ def plan_from_store(tracker: str, home: Any, settings: Any, execute: vex.Execute
     current = vex.read_current(execute, keep=lambda key: owner_of_statement(key, tracker) is not None)
     current_ratings = vex.read_current_ratings(execute, prefixes=(rating_prefix(tracker),))
     out = plan(tracker, claims, rated, observed, current, current_ratings, held.ids)
+    out.held_statements = {row["source_key"]: row for row in current}
+    out.held_ratings = dict(current_ratings)
     out.skipped_dne = dne
     built = {
         "observed": len(observed),

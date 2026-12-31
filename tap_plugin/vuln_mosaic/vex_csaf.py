@@ -273,6 +273,8 @@ def plan_from_store(
     out = plan(records, observed, current, held.ids)
     ratings = vex.read_current_ratings(execute, prefixes=(RATING_PREFIX,))
     add_ratings(out, records, observed, ratings, held.ids)
+    out.held_statements = {row["source_key"]: row for row in current}
+    out.held_ratings = dict(ratings)
     built = {
         "statements_built": out.written,
         "statements_withdrawn": out.withdrawn,

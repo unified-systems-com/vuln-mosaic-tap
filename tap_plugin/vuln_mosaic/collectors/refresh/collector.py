@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from tap_plugin.vuln_mosaic.collectors.refresh.gridread import read_grid_ids
 from tap_plugin.vuln_mosaic.collectors.refresh.gridwrite import enrich_grid
+from tap_plugin.vuln_mosaic import vex_delta
 from tap_plugin.vuln_mosaic.csaf_cvss import PREFIX as CSAF_PREFIX
 from tap_plugin.vuln_mosaic.csaf_cvss import held_namespaces, namespace_problem, ranked, settings_problem
 from tap_plugin.vuln_mosaic.enrich import CVSS_SOURCES, precedence_conflicts
@@ -31,6 +32,7 @@ from tap_plugin.vuln_mosaic.progress import (
     GRID_ENRICH,
     GRID_READ,
     NOT_ATTEMPTED,
+    PARTIAL,
     RETIRE_ALAS,
     STATEMENTS,
     TRACKER_PLANS,
@@ -78,6 +80,8 @@ _SITE_PRECEDENCE = "9d41"
 _SITE_CSAF_SOURCE = "b6e0"
 _SITE_STATEMENTS_REJECTED = "6b0c"
 _SITE_STATEMENTS_SUBMIT = "d1d3"
+_SITE_CLAIMS_REFUSED = "a94e"
+_SITE_DOCUMENT_REFUSED = "c27b"
 
 _HOSTS = {
     "cvelist": cvelist.HOSTS,
@@ -405,30 +409,112 @@ def statements_document(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]
 
 
 def _submit_statements(ctx: CollectionContext, report: RunReport, progress: Progress) -> None:
-    """Land the gathered nodes in one batch. A refused batch fails its scope; the sources and patches stand. A plan
-    that could not be made fails its own phase (grid:retire_alas, grid:csaf_vex_plan), not this one."""
+    """Land what the grid write left to send, one document per source (VM-22). A source the grid refuses is sent
+    again in halves, split between CVEs, until the claims it refuses are one CVE's: those are named and everything
+    else lands. A plan that could not be made fails its own phase (grid:retire_alas, grid:csaf_vex_plan), not this
+    one."""
     enrich = report.enrich
     if enrich is None or enrich.raised:
         progress.end(STATEMENTS, NOT_ATTEMPTED, reason="grid_write_failed")
         return
     nodes, edges = len(enrich.grift_nodes), len(enrich.grift_edges)
-    progress.begin(STATEMENTS, f"Importing {nodes} node(s) and {edges} edge(s) in one batch.", {"nodes": nodes, "edges": edges})
-    if not enrich.grift_nodes:
+    documents = len(enrich.batches)
+    progress.begin(
+        STATEMENTS, f"Importing {nodes} node(s) and {edges} edge(s), a document per source ({documents}).",
+        {"nodes": nodes, "edges": edges, "documents": documents},
+    )
+    if not enrich.batches:
         progress.end(STATEMENTS, COMPLETE)
         return
     progress.set("statements.nodes_submitted", nodes)
     progress.set("statements.edges_submitted", edges)
-    result = ctx.submit_grift(statements_document(enrich.grift_nodes, enrich.grift_edges), on_rejection="return")
-    if result.errors:
-        text = "; ".join(str(getattr(e, "message", e)) for e in list(result.errors)[:5])[:400]
+    landed = refused = 0
+    reasons: list[str] = []
+    for label, claims in enrich.batches:
+        ok, bad = _land_claims(ctx, label, _groups(claims), progress, reasons)
+        landed += ok
+        refused += bad
+        progress.set("statements.claims_landed", landed)
+        progress.set("statements.claims_refused", refused)
+    if not refused:
+        progress.info(
+            _SITE_STATEMENTS_SUBMIT, "STATEMENTS_IMPORTED", f"Imported {nodes} node(s) and {edges} edge(s) in {documents} document(s).",
+            {"nodes": nodes, "edges": edges, "documents": documents},
+        )
+        progress.end(STATEMENTS, COMPLETE)
+        return
+    text = "; ".join(reasons[:5])[:400]
+    if not landed:
         progress.error(
             _SITE_STATEMENTS_REJECTED, "STATEMENTS_BATCH_REJECTED", f"The issuer ratings and VEX statements were not written: {text}"
         )
         progress.end(STATEMENTS, FAILED, reason="statements_rejected", message=text)
         report.statements = f"failed: {text}"
     else:
-        progress.info(_SITE_STATEMENTS_SUBMIT, "STATEMENTS_IMPORTED", f"Imported {nodes} node(s) and {edges} edge(s).", {"nodes": nodes, "edges": edges})
-        progress.end(STATEMENTS, COMPLETE)
+        progress.end(
+            STATEMENTS, PARTIAL, reason="statements_refused",
+            message=f"{refused} claim(s) were refused and {landed} landed: {text}"[:400],
+        )
+
+
+def _names_records(errors: Any) -> bool:
+    """Whether a refusal points at records of the document: an error whose path is under the batch's ``nodes`` or
+    ``edges``, or that carries the id of an entity or of an edge's end. Core's record-level issues carry both
+    (*read* ``tap_grid/grift/importer.py``, ``GriftIssue``); a whole-document issue carries neither."""
+    for error in errors:
+        path = str(getattr(error, "path", "") or "")
+        if ".nodes[" in path or ".edges[" in path:
+            return True
+        if any(getattr(error, name, None) for name in ("entity_id", "from_entity_id", "to_entity_id", "edge_entity_id")):
+            return True
+    return False
+
+
+def _groups(claims: list[Any]) -> list[list[Any]]:
+    """The claims of one source, a list per CVE (a withdrawal alone), in a fixed order: what a document is split
+    between, so a CVE's statements, ratings and edges always travel together."""
+    by_group: dict[str, list[Any]] = {}
+    for claim in claims:
+        by_group.setdefault(claim.group, []).append(claim)
+    return [by_group[name] for name in sorted(by_group)]
+
+
+def _land_claims(ctx: CollectionContext, label: str, groups: list[list[Any]], progress: Progress, reasons: list[str]) -> tuple[int, int]:
+    """Land ``groups`` as one document; ``(claims landed, claims refused)``. A refused document wrote nothing.
+    When the grid's refusal names records, a bad claim is somewhere inside, so the document is sent again as two,
+    half the CVEs each; there is no size to choose, and the halving ends at one CVE, whose claims are then named
+    with the grid's reason. When the refusal names no record (the header, the schema, a floor the whole document
+    fails), a smaller document would be refused the same way: nothing is split and every claim counts refused,
+    with that reason, at once."""
+    claims = [claim for group in groups for claim in group]
+    nodes, edges = vex_delta.envelopes_of(claims)
+    result = ctx.submit_grift(statements_document(nodes, edges), on_rejection="return")
+    progress.add("statements.documents_submitted")
+    if not result.errors:
+        return len(claims), 0
+    text = "; ".join(str(getattr(e, "message", e)) for e in list(result.errors)[:5])[:300]
+    if not _names_records(result.errors):
+        reasons.append(f"{label}: {text}")
+        progress.warn(
+            _SITE_DOCUMENT_REFUSED, "STATEMENTS_DOCUMENT_REFUSED",
+            f"{label}: the grid refused the document of {len(claims)} claim(s) for a reason that names no record, so it was not split: {text}"[:500],
+            {"source": label, "claims": len(claims), "reason": text},
+        )
+        return 0, len(claims)
+    if len(groups) > 1:
+        progress.add("statements.documents_split")
+        half = len(groups) // 2
+        first = _land_claims(ctx, label, groups[:half], progress, reasons)
+        second = _land_claims(ctx, label, groups[half:], progress, reasons)
+        return first[0] + second[0], first[1] + second[1]
+    reason = f"{label}: {claims[0].group}: {text}"
+    reasons.append(reason)
+    progress.warn(
+        _SITE_CLAIMS_REFUSED, "STATEMENTS_CLAIMS_REFUSED",
+        f"{label}: the grid refused the {len(claims)} claim(s) of {claims[0].group}; they were not written, the rest were: {text}"[:500],
+        {"source": label, "group": claims[0].group, "claims": len(claims), "reason": text},
+    )
+    return 0, len(claims)
 
 
 def _record_counts(ctx: CollectionContext, report: RunReport) -> None:
@@ -443,6 +529,8 @@ def _record_counts(ctx: CollectionContext, report: RunReport) -> None:
         ctx.report.count("ratings_withdrawn", report.enrich.ratings_withdrawn)
         ctx.report.count("vex_current", report.enrich.vex_current)
         ctx.report.count("vex_withdrawn", report.enrich.vex_withdrawn)
+        ctx.report.count("vex_unchanged", report.enrich.vex_unchanged)
+        ctx.report.count("ratings_unchanged", report.enrich.ratings_unchanged)
 
 
 def _report_data(report: RunReport) -> dict[str, Any]:
@@ -467,6 +555,8 @@ def _report_data(report: RunReport) -> dict[str, Any]:
                 "ratings_withdrawn": report.enrich.ratings_withdrawn,
                 "vex_current": report.enrich.vex_current,
                 "vex_withdrawn": report.enrich.vex_withdrawn,
+                "vex_unchanged": report.enrich.vex_unchanged,
+                "ratings_unchanged": report.enrich.ratings_unchanged,
             }
         ),
         "sources": [o.line() for o in report.outcomes],

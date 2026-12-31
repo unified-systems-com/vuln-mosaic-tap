@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
+from tap_plugin.vuln_mosaic import vex, vex_delta
 from tap_plugin.vuln_mosaic.csaf_cvss import CsafCvss, CsafSourceError, open_csaf_cvss, ranked
 from tap_plugin.vuln_mosaic.advisory_index import AdvisoryIndex
 from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, alias_cves, facts_for, plan_patch
@@ -57,6 +58,9 @@ _SITE_READ_STOPPED = "b888"
 _SITE_HELD_RATINGS_STOPPED = "4c65"
 _SITE_IDS_UNRESOLVED = "008b"
 _SITE_ADVISORY_DOCUMENTS_UNREAD = "b3c0"
+_SITE_LINKS_UNREAD = "6e1a"
+CNA_RATINGS = "cna_ratings"  # the label of the CNA ratings' document
+ALAS = "alas"  # the label of the removed alas source's withdrawals
 UNRESOLVED_NAMED = 20  # ids named in the one unresolved-ids warning, as the id read names its refused values
 
 
@@ -223,20 +227,61 @@ def held_cna_ratings(execute: Execute) -> HeldRatings:
     return held
 
 
-def _add_rating(rating: rating_nodes.Rating, out: EnrichResult, progress: Progress | None = None) -> None:
-    node, edge = rating_nodes.envelopes(rating, f"rating{len(out.grift_nodes)}")
-    out.grift_nodes.append(node)
-    out.grift_edges.append(edge)
+def _add_rating(rating: rating_nodes.Rating, plan: vex.Plan) -> None:
+    """Gather one CNA rating into the CNA ratings' plan; what of it is sent is decided once the held ones are read."""
+    plan.envelopes.extend(rating_nodes.envelopes(rating, f"rating{len(plan.envelopes)}"))
     if rating.state == rating_nodes.CURRENT:
-        out.ratings_current += 1
+        plan.ratings_current += 1
     else:
-        out.ratings_withdrawn += 1
-    if progress is not None:
-        progress.set("ratings_current", out.ratings_current)
-        progress.set("ratings_withdrawn", out.ratings_withdrawn)
+        plan.ratings_withdrawn += 1
 
 
-def _cna_ratings(cve_id: str, found: Facts, out: EnrichResult, emitted: set[str], progress: Progress) -> None:
+def _take(label: str, plan: vex.Plan, execute: Execute, out: EnrichResult, progress: Progress) -> vex_delta.Delta:
+    """Add a source's plan to the result, less the claims the grid already holds as planned (VM-22): they are
+    counted unchanged and not sent. What is left is the source's own document. When the edges cannot be read,
+    nothing is skipped and every claim is sent, as before there was anything to skip."""
+    delta = vex_delta.changed_only(plan.envelopes, plan.held_statements, plan.held_ratings, execute)
+    if delta.unread is not None:
+        _problem(
+            out, progress, _SITE_LINKS_UNREAD, "CLAIM_LINKS_UNREAD",
+            f"{label}: the edges of the current claims could not be read, so every claim is sent again: {delta.unread}",
+            keep=False,
+        )
+    if delta.claims:
+        out.batches.extend(_by_publisher(label, delta.claims) if label == "csaf_vex" else [(label, delta.claims)])
+        nodes, edges = vex_delta.envelopes_of(delta.claims)
+        out.grift_nodes.extend(nodes)
+        out.grift_edges.extend(edges)
+    out.vex_current += delta.count(vex_delta.STATEMENT, withdrawn=False)
+    out.vex_withdrawn += delta.count(vex_delta.STATEMENT, withdrawn=True)
+    out.ratings_current += delta.count(vex_delta.RATING, withdrawn=False)
+    out.ratings_withdrawn += delta.count(vex_delta.RATING, withdrawn=True)
+    out.vex_unchanged += delta.statements_unchanged
+    out.ratings_unchanged += delta.ratings_unchanged
+    for name, value in (
+        ("vex_current", out.vex_current), ("vex_withdrawn", out.vex_withdrawn), ("vex_unchanged", out.vex_unchanged),
+        ("ratings_current", out.ratings_current), ("ratings_withdrawn", out.ratings_withdrawn), ("ratings_unchanged", out.ratings_unchanged),
+    ):  # fmt: skip
+        progress.set(name, value)
+    progress.set(f"{label}.statements_unchanged", delta.statements_unchanged)
+    progress.set(f"{label}.ratings_unchanged", delta.ratings_unchanged)
+    return delta
+
+
+def _by_publisher(label: str, claims: list[vex_delta.Claim]) -> list[tuple[str, list[vex_delta.Claim]]]:
+    """The CSAF claims, a document per feed. A CSAF claim's key names its publisher, and two feeds of one
+    publisher state a claim once (``vex_csaf.plan``), so the publisher is what a claim can be told apart by: a
+    refusal of one publisher's document never costs another's."""
+    from tap_plugin.vuln_mosaic import vex_csaf
+
+    grouped: dict[str, list[vex_delta.Claim]] = {}
+    for claim in claims:
+        owner = vex_csaf.owner_of_statement(claim.key) or vex_csaf.owner_of_rating(claim.key)
+        grouped.setdefault(f"{label}:{owner[0]}" if owner else label, []).append(claim)
+    return [(name, grouped[name]) for name in sorted(grouped)]
+
+
+def _cna_ratings(cve_id: str, found: Facts, out: EnrichResult, emitted: set[str], progress: Progress, plan: vex.Plan) -> None:
     for cna in found.ratings or ():
         rating = rating_nodes.Rating(rating_nodes.cna_key(cna.org_id, cve_id, cna.scale), cve_id, cna.issuer, cna.rating, cna.scale)
         if rating.source_key in emitted:
@@ -248,10 +293,10 @@ def _cna_ratings(cve_id: str, found: Facts, out: EnrichResult, emitted: set[str]
             )
             continue
         emitted.add(rating.source_key)
-        _add_rating(rating, out, progress)
+        _add_rating(rating, plan)
 
 
-def _withdraw(held: dict[str, dict[str, Any]], read: set[str], emitted: set[str], out: EnrichResult, progress: Progress) -> None:
+def _withdraw(held: dict[str, dict[str, Any]], read: set[str], emitted: set[str], plan: vex.Plan) -> None:
     """Re-send, withdrawn, each held CNA rating whose CVE record was read this run and no longer carries it."""
     for key, row in sorted(held.items()):
         cve_id = rating_nodes.cve_of(key)
@@ -265,8 +310,7 @@ def _withdraw(held: dict[str, dict[str, Any]], read: set[str], emitted: set[str]
                 cvss_score=float(score) if isinstance(score, int | float | str) and str(score).strip() else None,
                 cvss_vector=row.get("cvss_vector"), cvss_version=row.get("cvss_version"),
             ),
-            out,
-            progress,
+            plan,
         )
 
 
@@ -313,6 +357,7 @@ def enrich_grid(
     if advisories is not None:
         extras["advisories"] = advisories
     unresolved: list[str] = []
+    cna = vex.Plan()  # the CNA ratings of the CVEs read, and the withdrawals; sent less what the grid holds
     with run_cache(home) as cache, (csaf if csaf is not None else nullcontext()):
         for page in _pages(iter_nodes(settings, execute, out, progress), PAGE):
             ids = [row["vuln_id"] for row in page if _is_grid_id(row["vuln_id"])]
@@ -329,7 +374,7 @@ def enrich_grid(
                 # compliance_core is a declared dependency (>= 0.9.5), so the rating type is always installed.
                 if node["type"] == rating_nodes.VULNERABILITY_TYPE and found.record_state in (FOUND, REJECTED):
                     read.add(node["vuln_id"])
-                    _cna_ratings(node["vuln_id"], found, out, emitted, progress)
+                    _cna_ratings(node["vuln_id"], found, out, emitted, progress, cna)
                 patch = plan_patch(
                     {name: node.get(name) for name in FIELDS},
                     found.values,
@@ -373,14 +418,19 @@ def enrich_grid(
                 _problem(
                     out, progress, _SITE_HELD_RATINGS_STOPPED, "RATINGS_READ_STOPPED",
                     f"ratings: stopped reading the held ratings after {len(held)} (the read's bound is {MAX_ROWS}); "
-                    f"ratings after {held.stopped_after!r} may not have been read, and none of those is withdrawn this run",
+                    f"ratings after {held.stopped_after!r} may not have been read, and none of those is withdrawn this run; "
+                    "the held ratings are known only in part, so no CNA rating is skipped as unchanged and every one is sent",
                 )
-            _withdraw(held, read, emitted, out, progress)
+            else:
+                cna.held_ratings.update(held)  # the whole of what the grid holds: an unchanged rating is not sent
+            _withdraw(held, read, emitted, cna)
         except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
             _problem(
                 out, progress, _SITE_HELD_RATINGS_UNREAD, "RATINGS_WITHDRAWAL_SKIPPED",
                 f"ratings: the held ratings could not be read, none was withdrawn: {type(exc).__name__}: {str(exc)[:160]}",
             )
+            cna.held_ratings.clear()  # a part read is not what the grid holds: nothing is skipped on it
+    _take(CNA_RATINGS, cna, execute, out, progress)
     if out.raised:
         progress.error(
             _SITE_NO_TYPE_READABLE, "GRID_WRITE_FAILED",
@@ -470,13 +520,9 @@ def _retire_alas(execute: Execute, out: EnrichResult, progress: Progress) -> Non
         out.alas_retirement_not_planned = True
         progress.end(RETIRE_ALAS, FAILED, reason="alas_retirement_not_planned")
         return
-    out.grift_nodes.extend(plan.envelopes)  # nodes only: a withdrawal re-sends no edge
-    out.vex_withdrawn += plan.withdrawn
-    out.ratings_withdrawn += plan.ratings_withdrawn
+    _take(ALAS, plan, execute, out, progress)  # nodes only: a withdrawal re-sends no edge, and is always sent
     progress.set("alas.statements_withdrawn", plan.withdrawn)
     progress.set("alas.ratings_withdrawn", plan.ratings_withdrawn)
-    progress.set("vex_withdrawn", out.vex_withdrawn)
-    progress.set("ratings_withdrawn", out.ratings_withdrawn)
     progress.end(RETIRE_ALAS, COMPLETE)
 
 
@@ -495,19 +541,7 @@ def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichR
         out.csaf_vex_not_planned = True
         progress.end(CSAF_PLAN, FAILED, reason="csaf_vex_not_planned")
         return
-    for envelope in plan.envelopes:
-        (out.grift_edges if envelope["entity"]["entity_type"] == "edge" else out.grift_nodes).append(envelope)
-    out.vex_current += plan.written
-    out.vex_withdrawn += plan.withdrawn
-    out.ratings_current += plan.ratings_current
-    out.ratings_withdrawn += plan.ratings_withdrawn
-    for label, value in (
-        ("vex_current", out.vex_current),
-        ("vex_withdrawn", out.vex_withdrawn),
-        ("ratings_current", out.ratings_current),
-        ("ratings_withdrawn", out.ratings_withdrawn),
-    ):
-        progress.set(label, value)
+    _take("csaf_vex", plan, execute, out, progress)
     if plan.skipped_unwritable:
         _problem(
             out, progress, _SITE_CSAF_SKIPPED_UNWRITABLE, "CSAF_STATEMENTS_SKIPPED",
@@ -541,19 +575,7 @@ def _add_tracker(source: str, settings: Settings, home: Path, execute: Execute, 
         out.trackers_not_planned.append(source)
         progress.end(phase, FAILED, reason=f"{source}_not_planned")
         return
-    for envelope in plan.envelopes:
-        (out.grift_edges if envelope["entity"]["entity_type"] == "edge" else out.grift_nodes).append(envelope)
-    out.vex_current += plan.written
-    out.vex_withdrawn += plan.withdrawn
-    out.ratings_current += plan.ratings_current
-    out.ratings_withdrawn += plan.ratings_withdrawn
-    for label, value in (
-        ("vex_current", out.vex_current),
-        ("vex_withdrawn", out.vex_withdrawn),
-        ("ratings_current", out.ratings_current),
-        ("ratings_withdrawn", out.ratings_withdrawn),
-    ):
-        progress.set(label, value)
+    _take(source, plan, execute, out, progress)
     if plan.skipped_unwritable:
         _problem(
             out, progress, _SITE_TRACKER_SKIPPED_UNWRITABLE, "DISTRO_TRACKER_STATEMENTS_SKIPPED",
