@@ -239,6 +239,38 @@ class TestUbuntuPath:
         with _ubuntu_store(home) as store:
             assert store.get(SCENARIO).state == ubuntu_source.PUBLISHED
 
+    def test_every_request_failing_the_same_way_is_said_once(self, home, clock) -> None:
+        warned: list[tuple[str, str]] = []
+        routes = {f"{URL}active/{c}": 421 for c in (OPENSSL, SCENARIO, LOG4SHELL)}
+        ctx, opener = _ubuntu_ctx(home, clock, routes, ids=(OPENSSL, SCENARIO, LOG4SHELL))
+        ctx.progress.warn = lambda site, code, text, data=None: warned.append((code, text))  # type: ignore[method-assign]
+        out = _refresh_ubuntu(ctx)
+        assert len(opener.requests) == 3 and len(out.items_failed) == 3, "nothing stops early, each file is still named"
+        said = [text for code, text in warned if code == "UBUNTU_TRACKER_ALL_REQUESTS_FAILED"]
+        assert said == ["ubuntu_cve_tracker: all 3 requests failed with HTTP 421; this points at the server or the connection, not at the CVEs"]
+        assert [code for code, _ in warned].count("UBUNTU_TRACKER_FILE_SKIPPED") == 3
+
+    @pytest.mark.parametrize("other", [(scenario_uct(), {}), 404, 500])
+    def test_one_request_that_ended_another_way_says_nothing(self, home, clock, other) -> None:
+        warned: list[str] = []
+        routes = {f"{URL}active/{OPENSSL}": 421, f"{URL}active/{LOG4SHELL}": 421, f"{URL}active/{SCENARIO}": other}
+        routes.update({f"{URL}{d}/{SCENARIO}": other for d in ("retired", "ignored")} if other == 404 else {})
+        ctx, _ = _ubuntu_ctx(home, clock, routes, ids=(OPENSSL, SCENARIO, LOG4SHELL))
+        ctx.progress.warn = lambda site, code, text, data=None: warned.append(code)  # type: ignore[method-assign]
+        _refresh_ubuntu(ctx)
+        assert "UBUNTU_TRACKER_ALL_REQUESTS_FAILED" not in warned
+
+    def test_a_run_a_refusal_stopped_says_nothing_of_all_requests(self, home, clock) -> None:
+        warned: list[str] = []
+        ids = sorted((OPENSSL, SCENARIO, LOG4SHELL))
+        routes = {f"{URL}active/{ids[0]}": 421, f"{URL}active/{ids[1]}": 421, f"{URL}active/{ids[2]}": 403}
+        ctx, opener = _ubuntu_ctx(home, clock, routes, ids=ids)
+        ctx.progress.warn = lambda site, code, text, data=None: warned.append(code)  # type: ignore[method-assign]
+        out = _refresh_ubuntu(ctx)
+        assert not out.ok and len(opener.requests) == 3
+        # Two requests failed alike and a third was refused: "all requests failed with HTTP 421" would be untrue.
+        assert "UBUNTU_TRACKER_REFUSED" in warned and "UBUNTU_TRACKER_ALL_REQUESTS_FAILED" not in warned
+
     @pytest.mark.parametrize("status", [403, 429])
     def test_a_refusal_stops_the_source(self, home, clock, status: int) -> None:
         routes = {f"{URL}active/{OPENSSL}": status, f"{URL}active/{SCENARIO}": (scenario_uct(), {})}
