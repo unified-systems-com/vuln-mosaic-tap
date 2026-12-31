@@ -99,7 +99,7 @@ class RunContext:
 
 #: Why a run read no vulnerability ids from the grid (``RunReport.grid_unread``).
 NO_GRID_READER = "this command reads no grid; a run of the vuln_mosaic:refresh collector does"
-GRID_READ_OFF = "the run configuration has the grid read off"
+GRID_READ_OFF = "the settings file has the grid read off"
 GRID_READ_FAILED = "the grid read failed"
 #: Sources that work only from this run's grid ids: with no grid read they fetch nothing at all.
 GRID_ONLY_SOURCES = ("csaf_vex", "ubuntu_cve_tracker")

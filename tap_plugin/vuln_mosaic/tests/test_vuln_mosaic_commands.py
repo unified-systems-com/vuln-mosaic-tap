@@ -105,14 +105,14 @@ def test_a_run_says_why_it_read_no_grid(home, clock) -> None:
     from tap_plugin.vuln_mosaic.progress import Progress
     from tap_plugin.vuln_mosaic.refresh import _read_grid
 
-    from .conftest import run_settings
+    from tap_plugin.vuln_mosaic.settings import parse_settings
 
     def boom(settings):  # type: ignore[no-untyped-def]
         raise RuntimeError("away")
 
     for reader, on, why in ((None, True, outcome.NO_GRID_READER), (boom, True, outcome.GRID_READ_FAILED), (boom, False, outcome.GRID_READ_OFF)):
         report = RunReport()
-        assert _read_grid(run_settings({"grid": {"enabled": on}}), reader, report, Progress()) == () and report.grid_unread == why
+        assert _read_grid(parse_settings({"grid": {"enabled": on}}), reader, report, Progress()) == () and report.grid_unread == why
 
 
 def test_the_cli_path_feeds_the_read_function(home, monkeypatch) -> None:
