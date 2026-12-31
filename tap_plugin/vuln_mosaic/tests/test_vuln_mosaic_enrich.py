@@ -296,9 +296,10 @@ def _facts(_id, _home, **_):
     return SimpleNamespace(values={"cwes": ["CWE-506"], "title": "T"}, record_state=None, ratings=None)
 
 
-def run_write(grid, home, settings=None, facts=_facts, overwrite=()):
+def run_write(grid, home, settings=None, facts=_facts, overwrite=(), limit=None):
     return gridwrite.enrich_grid(
-        parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, facts=facts, overwrite_sources=overwrite, precedence=LEGACY_ORDER
+        parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, facts=facts, overwrite_sources=overwrite,
+        precedence=LEGACY_ORDER, max_nodes_per_run=limit,
     )
 
 
@@ -365,11 +366,67 @@ def test_a_node_with_only_a_list_fact_is_deferred_not_failed(home) -> None:  # e
     assert (out.patched, out.failed, out.lists_deferred) == (0, 0, 1)
 
 
+@pytest.mark.spec("req-vuln-mosaic-enrich-22")
 def test_the_per_run_bound_leaves_the_rest_for_the_next_run(home) -> None:  # enrich-6
     grid = Grid([_row(n) for n in range(1, 6)])
-    out = run_write(grid, home, {"grid": {"enrich": {"max_nodes_per_run": 2}}})
+    out = run_write(grid, home, limit=2)
     assert (out.patched, out.stopped_early) == (2, True)
-    assert not run_write(Grid([_row(1)]), home).stopped_early
+    assert not run_write(Grid([_row(1)]), home, limit=2).stopped_early
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-22")
+def test_a_run_configuration_without_a_limit_patches_every_node(home) -> None:
+    # More nodes than the removed default of 2000 (VM-13), and than a read page and a write batch: none is left.
+    count = 2101
+    grid = Grid([_row(n) for n in range(1, count + 1)])
+    out = run_write(grid, home)
+    assert (out.patched, out.stopped_early, out.failed) == (count, False, 0)
+    assert sum(len(ops) for ops, _ in grid.batches) == count and max(len(ops) for ops, _ in grid.batches) == gridwrite.CHUNK
+    assert not any("stopped" in problem for problem in out.problems)
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-22")
+def test_without_a_limit_refused_nodes_do_not_end_the_run_early(home) -> None:
+    # No limit means no attempt bound either: every node is attempted once, the refused ones named.
+    grid = Grid([_row(n) for n in range(1, 13)], fail_eids={f"eid-{n}" for n in range(1, 11)})
+    out = run_write(grid, home)
+    assert (out.patched, out.failed, out.stopped_early) == (2, 10, False)
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-22")
+def test_the_read_bound_is_warned_not_silent(home, monkeypatch) -> None:
+    monkeypatch.setattr(gridwrite, "PAGE", 2)
+    monkeypatch.setattr(gridwrite, "MAX_ROWS", 4)
+    out = run_write(Grid([_row(n) for n in range(1, 9)]), home)
+    assert out.patched == 4
+    assert any("stopped reading after 4 nodes" in problem for problem in out.problems), out.problems
+    # A grid that ends exactly at a page boundary below the bound is read to its end and says nothing.
+    monkeypatch.setattr(gridwrite, "MAX_ROWS", 100)
+    assert not any("stopped reading" in problem for problem in run_write(Grid([_row(n) for n in range(1, 5)]), home).problems)
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-22")
+def test_the_settings_file_limit_is_refused_by_name() -> None:
+    with pytest.raises(SettingsError, match=r"grid\.enrich\.max_nodes_per_run.*run configuration"):
+        parse_settings({"grid": {"enrich": {"max_nodes_per_run": 10000}}})
+    assert not hasattr(parse_settings({}).grid, "max_nodes_per_run")
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-22")
+def test_the_limit_is_optional_and_a_version_3_configuration_carries_forward() -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh.collector import VulnMosaicRefreshCollector as cls
+
+    from tap_cares.run_configuration import check_declaration, validation_errors
+
+    declaration = check_declaration(cls)
+    v3 = {"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1}
+    assert declaration.schema_version == 4 and cls.CONFIG_MIGRATIONS[4](v3) == v3
+    assert validation_errors(declaration, v3) == [], "absent is the stated choice: no limit"
+    assert validation_errors(declaration, {**v3, "max_nodes_per_run": 60000}) == [], "no maximum"
+    for bad in (0, -1, "10", None, 1.5):
+        assert validation_errors(declaration, {**v3, "max_nodes_per_run": bad}), bad
+    assert "default" not in cls.CONFIG_SCHEMA["properties"]["max_nodes_per_run"]
+    assert "max_nodes_per_run" not in cls.CONFIG_SCHEMA["required"]
 
 
 def test_a_node_whose_id_is_not_an_id_is_never_looked_up(home) -> None:  # enrich-6
@@ -389,7 +446,7 @@ def test_unwritable_nodes_do_not_starve_the_ones_after_them(home) -> None:  # en
         return SimpleNamespace(values={"cwes": ["CWE-506"]} if vuln_id < "CVE-2026-00004" else {"title": "T"}, record_state=None, ratings=None)
 
     grid = Grid([_row(n) for n in range(1, 9)], list_bug=True)
-    out = run_write(grid, home, {"grid": {"enrich": {"max_nodes_per_run": 2}}}, facts=facts)
+    out = run_write(grid, home, facts=facts, limit=2)
     assert out.patched == 2 and out.lists_deferred == 3 and out.stopped_early, out
     titled = [op.target for ops, _ in grid.batches for op in ops if op.payload == {"title": "T"}]
     assert titled == ["eid-4", "eid-5"]
@@ -406,8 +463,9 @@ def test_the_grid_is_read_lazily_not_all_at_once(home, monkeypatch) -> None:  # 
         return grid.execute(query, inputs)
 
     out = gridwrite.enrich_grid(
-        parse_settings({"grid": {"enrich": {"max_nodes_per_run": 1}}}),
+        parse_settings({}),
         home,
+        max_nodes_per_run=1,
         execute=execute,
         batch=grid.batch,
         facts=_facts,
@@ -530,7 +588,7 @@ def test_no_writer_means_no_write(home, upstream, clock) -> None:
 
 def test_enrichment_settings_defaults_and_validation() -> None:  # enrich-7
     grid = parse_settings({}).grid
-    assert grid.enrich is True and grid.max_nodes_per_run == 2000
+    assert grid.enrich is True
     for bad in ({"enrich": {"enabled": "yes"}}, {"enrich": {"max_nodes_per_run": 0}}, {"enrich": {"x": 1}}):
         with pytest.raises(SettingsError):
             parse_settings({"grid": bad})

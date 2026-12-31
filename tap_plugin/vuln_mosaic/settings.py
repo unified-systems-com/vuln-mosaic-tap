@@ -66,15 +66,12 @@ class SourceSettings:
 DEFAULT_GRID_TYPES = ("compliance_core__compliance_vulnerability",)
 
 
-DEFAULT_MAX_NODES_PER_RUN = 2000
-
 
 @dataclass(frozen=True)
 class GridSettings:
     enabled: bool = True
     vulnerability_types: tuple[str, ...] = DEFAULT_GRID_TYPES
     enrich: bool = True
-    max_nodes_per_run: int = DEFAULT_MAX_NODES_PER_RUN
 
 
 @dataclass(frozen=True)
@@ -102,6 +99,16 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
             "settings invalid at sources.alas: the alas source was removed; Amazon Linux's claims come from the "
             "csaf_vex source and its amazon_linux feed (req-vuln-mosaic-csaf-vex-9). Remove sources.alas."
         )
+    given_grid = data.get("grid")
+    given_enrich = given_grid.get("enrich") if isinstance(given_grid, Mapping) else None
+    if isinstance(given_enrich, Mapping) and "max_nodes_per_run" in given_enrich:
+        # Named, not just refused by the schema, and never ignored: a limit an operator set by hand must not quietly
+        # become "no limit" (req-vuln-mosaic-enrich-22; explicit over silent, Q85c).
+        raise SettingsError(
+            "settings invalid at grid.enrich.max_nodes_per_run: the limit moved to the refresh run configuration "
+            "(req-vuln-mosaic-enrich-22). Remove grid.enrich.max_nodes_per_run from settings.json; to keep a limit, "
+            "set max_nodes_per_run in the run configuration. A run configuration without it patches every node."
+        )
     try:
         jsonschema.validate(dict(data), load_schema("settings.schema.json"))
     except jsonschema.ValidationError as exc:
@@ -126,7 +133,6 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
         enabled=given_grid.get("enabled", True),
         vulnerability_types=tuple(given_grid.get("vulnerability_types", DEFAULT_GRID_TYPES)),
         enrich=(given_grid.get("enrich") or {}).get("enabled", True),
-        max_nodes_per_run=(given_grid.get("enrich") or {}).get("max_nodes_per_run", DEFAULT_MAX_NODES_PER_RUN),
     )
     return Settings(
         sources=MappingProxyType(sources),

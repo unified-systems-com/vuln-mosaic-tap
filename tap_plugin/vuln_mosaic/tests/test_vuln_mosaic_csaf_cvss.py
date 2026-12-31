@@ -293,7 +293,7 @@ def test_the_schema_accepts_a_publisher_and_still_refuses_anything_else() -> Non
 
     from tap_cares.run_configuration import check_declaration, validation_errors
 
-    assert cls.CONFIG_SCHEMA_VERSION == 3
+    assert cls.CONFIG_SCHEMA_VERSION == 4  # raised since, for max_nodes_per_run (req-vuln-mosaic-enrich-22)
     declaration = check_declaration(cls)
     base = {"cvss_overwrite_sources": [], "csaf_vex_max_concurrent_requests": 1}
     assert not validation_errors(declaration, {**base, "cvss_source_precedence": list(DEFAULT_ORDER)})

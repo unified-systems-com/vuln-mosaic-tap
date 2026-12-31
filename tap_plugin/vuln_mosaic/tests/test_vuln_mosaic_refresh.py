@@ -127,7 +127,7 @@ def replay(report, kw):
     return report
 
 
-def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwrite=("CNA",), precedence=("CNA",), refresh=None):
+def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwrite=("CNA",), precedence=("CNA",), refresh=None, limit=None):
     """Run the collector the way core does, on a context core owns, and seal the report it built.
 
     ``run_refresh`` is replaced by one replaying ``report`` (or by ``refresh``); the settings file is
@@ -142,7 +142,7 @@ def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwri
         (home / "settings.json").write_text(json.dumps(settings))
     seen: dict = {}
     monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or replay(report, kw)))
-    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence), "csaf_vex_max_concurrent_requests": 1})
+    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence), "csaf_vex_max_concurrent_requests": 1, **({} if limit is None else {"max_nodes_per_run": limit})})
     # No run behind this context: the collector is driven directly, with no CollectionJob (tap#1737).
     ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
     raised = False
@@ -172,7 +172,7 @@ def test_collector_lands_no_batch_and_a_failed_source_is_a_failed_scope(home, up
     assert any(e["message_code"] == "SOURCE_FAILED" for e in ctx.report.entries("error"))
     assert any(e["message_code"] == "SOURCE_REFRESHED" for e in ctx.report.entries("info"))
     # The configuration reaches the write (enrich-10), and so does the run's progress.
-    assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",), "precedence": ("CNA",), "progress": seen["progress"]}
+    assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",), "precedence": ("CNA",), "max_nodes_per_run": None, "progress": seen["progress"]}
     assert seen["settings"].sources["kev"].enabled  # the settings the scopes were declared from are the ones run
 
 
@@ -305,6 +305,20 @@ def test_fips_declaration_present() -> None:  # fips-1
     assert fips["status"] == "compatible" or fips.get("reason")
 
 
+@pytest.mark.spec("req-vuln-mosaic-enrich-22")
+def test_the_configured_limit_reaches_the_grid_write(home, upstream, clock, monkeypatch) -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+
+    seed_upstream(upstream)
+    report = run(home, upstream, clock, FakeOpener({KEV_URL: (kev_body(), {}), EPSS_URL: (epss_body(), {})}))
+    _, _, seen = collector_run(mod, monkeypatch, home, report, limit=7)
+    assert seen["grid_writer"].keywords["max_nodes_per_run"] == 7
+    # A settings file that still carries the old key stops the run before anything is fetched, naming where it went.
+    ctx, sealed, _ = collector_run(mod, monkeypatch, home, report, settings={"grid": {"enrich": {"max_nodes_per_run": 10000}}})
+    assert sealed.status == "failed" and "run configuration" in ctx.report.summary
+    assert any(e["message_code"] == "SETTINGS_INVALID" for e in ctx.report.entries("error"))
+
+
 @pytest.mark.spec("req-vuln-mosaic-enrich-10")
 def test_the_collector_is_configurable_and_the_list_is_required() -> None:
     from tap_plugin.vuln_mosaic.collectors.refresh.collector import VulnMosaicRefreshCollector as cls
@@ -312,7 +326,7 @@ def test_the_collector_is_configurable_and_the_list_is_required() -> None:
     from tap_cares.run_configuration import check_declaration, validation_errors
 
     declaration = check_declaration(cls)
-    assert declaration.configurable and declaration.schema_version == 3
+    assert declaration.configurable and declaration.schema_version == 4
     order = {"cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1}
     assert validation_errors(declaration, {"cvss_overwrite_sources": [], **order}) == []
     assert validation_errors(declaration, {"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"], **order}) == []

@@ -52,6 +52,7 @@ _SITE_NO_TYPE_READABLE = "a66a"
 _SITE_CSAF_SOURCE_UNRESOLVED = "8e52"
 _SITE_TRACKER_UNPLANNED = "2f61"
 _SITE_TRACKER_SKIPPED_UNWRITABLE = "8a3b"
+_SITE_READ_STOPPED = "b888"
 
 
 def _problem(
@@ -96,6 +97,14 @@ def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult, progress
                 if len(rows) < PAGE or not isinstance(last, str) or last <= after:
                     break
                 after = last
+            else:
+                # The read's own bound was reached with nodes still unread: said, never silent (req-vuln-mosaic-enrich-22).
+                _problem(
+                    out, progress, _SITE_READ_STOPPED, "GRID_WRITE_READ_STOPPED",
+                    f"grid write: stopped reading after {scanned} nodes (the read's bound is {MAX_ROWS}); "
+                    f"any {entity_type} node after {after!r}, and any later type, was not read this run",
+                )
+                break
         except Exception as exc:
             unreadable += 1
             _problem(out, progress, _SITE_TYPE_UNREADABLE, "GRID_TYPE_UNREADABLE", f"grid write: {entity_type}: {type(exc).__name__}: {str(exc)[:160]}")
@@ -255,11 +264,15 @@ def enrich_grid(
     facts: Callable[..., Facts] = facts_for,
     overwrite_sources: Collection[str],
     precedence: Sequence[str],
+    max_nodes_per_run: int | None = None,
     progress: Progress | None = None,
 ) -> EnrichResult:
     """Fill unobserved facts on existing vulnerability nodes, and replace a CVSS group whose source is one of
     ``overwrite_sources`` (the run configuration's, required: empty is fill-only), choosing ours by ``precedence``
-    (required); gather the CNA ratings of the CVEs read, and the withdrawals, for the collector to land."""
+    (required); gather the CNA ratings of the CVEs read, and the withdrawals, for the collector to land.
+
+    ``max_nodes_per_run`` is the run configuration's (req-vuln-mosaic-enrich-22): ``None``, a configuration that
+    does not set it, is no limit, and every node is read and patched, a page and a batch at a time."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute
     if batch is None:
@@ -268,8 +281,10 @@ def enrich_grid(
     out = EnrichResult()
     progress.begin(GRID_ENRICH, "Filling facts on the grid's vulnerability nodes.")
     csaf = _open_csaf(settings, home, precedence, progress)
-    budget = settings.grid.max_nodes_per_run
-    attempt_cap = budget * 5  # nodes the grid keeps refusing must not make a run try the whole grid
+    budget = max_nodes_per_run  # None: no limit, the whole grid is this run's work
+    # With a limit: nodes the grid keeps refusing must not make a run try the whole grid. Without one the whole grid is
+    # the run's work and each node is attempted once, so there is nothing to bound.
+    attempt_cap = None if budget is None else budget * 5
     attempted = 0
     chunk: list[tuple[str, int, dict[str, Any]]] = []
     emitted: set[str] = set()
@@ -308,15 +323,15 @@ def enrich_grid(
                     continue
                 chunk.append((node["eid"], version, patch))
                 attempted += 1
-                if len(chunk) >= CHUNK or out.patched + len(chunk) >= budget:
+                if len(chunk) >= CHUNK or (budget is not None and out.patched + len(chunk) >= budget):
                     _write(chunk, batch, out, progress)
                     chunk = []
-                if out.patched >= budget or attempted >= attempt_cap:
+                if budget is not None and attempt_cap is not None and (out.patched >= budget or attempted >= attempt_cap):
                     out.stopped_early = True
                     progress.warn(
                         _SITE_BUDGET_REACHED, "GRID_WRITE_STOPPED_EARLY",
-                        f"grid write: stopped at {out.patched} patched of {attempted} attempted (max_nodes_per_run {budget}); "
-                        "the rest wait for the next run",
+                        f"grid write: stopped at {out.patched} patched of {attempted} attempted (the run configuration's "
+                        f"max_nodes_per_run is {budget}); the rest wait for the next run",
                     )
                     break
             if out.stopped_early:

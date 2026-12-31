@@ -111,8 +111,10 @@ _PRECEDENCE_ENTRY = "^(?:" + "|".join(CVSS_SOURCES) + "|" + CSAF_PREFIX + r"\S+)
 
 #: The run configuration's schema (req-vuln-mosaic-enrich-10). Only the grid-write policy lives here; the dataset and
 #: mirror settings stay in the operator settings file (settings.py), because the lookups and panels read them too.
+#: ``max_nodes_per_run`` is the one optional field: leaving it out is the stated choice "no limit"
+#: (req-vuln-mosaic-enrich-22), so it has no default and no maximum.
 REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
-    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v3.json",
+    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v4.json",
     "title": "vuln_mosaic refresh",
     "description": "How the refresh writes what it holds onto the grid's vulnerability records.",
     "type": "object",
@@ -152,6 +154,14 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
             "CVSS fields are filled.",
             "uniqueItems": True,
             "items": {"type": "string", "minLength": 1},
+        },
+        "max_nodes_per_run": {
+            "type": "integer",
+            "title": "Nodes patched per run, at most",
+            "description": "Optional. Left out, a run has no limit: it patches every vulnerability node that lacks a "
+            "fact the local datasets hold, reading and writing them a batch at a time until none is left. Set, a run "
+            "stops once it has patched this many nodes and says so; the rest wait for the next run.",
+            "minimum": 1,
         },
     },
 }
@@ -195,14 +205,21 @@ def precedence_problem(settings: dict[str, Any]) -> str | None:
     return f"cvss_source_precedence and cvss_overwrite_sources disagree: {pairs}. Add each to cvss_overwrite_sources, or drop it from the precedence."
 
 
+def _carry_forward(settings: dict[str, Any]) -> dict[str, Any]:
+    """Step 3->4: version 4 adds the optional ``max_nodes_per_run`` (req-vuln-mosaic-enrich-22). A version 3
+    configuration is valid as it stands, and not setting the field means no limit, so nothing is added to it."""
+    return dict(settings)
+
+
 class VulnMosaicRefreshCollector(CollectorBase):
-    # Configurable (req-vuln-mosaic-enrich-10): the grid-write policy, every setting required, no secret. A
+    # Configurable (req-vuln-mosaic-enrich-10): the grid-write policy, every setting required except the per-run
+    # limit, whose absence means none (req-vuln-mosaic-enrich-22); no secret. A
     # configurable collector's configurations are an operator's (req-tap-cares-runconfig-seed-guard-2): the editor,
     # the API or a boot profile `configurations` entry, never this plugin's seed. The dataset and mirror settings
     # stay in the operator settings file.
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 3
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 4
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = REFRESH_CONFIG_SCHEMA
-    CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {2: _require_precedence, 3: _require_csaf_concurrency}
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {2: _require_precedence, 3: _require_csaf_concurrency, 4: _carry_forward}
     # One run at a time (req-tap-cares-runconfig-concurrency-1): overlapping runs would race the same
     # grid writes, whichever configuration each runs.
     OVERLAP_WITHIN_CONFIGURATION = False
@@ -251,7 +268,10 @@ class VulnMosaicRefreshCollector(CollectorBase):
 
         sources = tuple(self.config.settings["cvss_overwrite_sources"])  # required by the schema
         precedence = tuple(self.config.settings["cvss_source_precedence"])  # required by the schema (v2)
-        writer = functools.partial(enrich_grid, overwrite_sources=sources, precedence=precedence, progress=progress)
+        limit = self.config.settings.get("max_nodes_per_run")  # optional (v4): absent is no limit, never a default
+        writer = functools.partial(
+            enrich_grid, overwrite_sources=sources, precedence=precedence, max_nodes_per_run=limit, progress=progress
+        )
         concurrency = int(self.config.settings["csaf_vex_max_concurrent_requests"])  # required by the schema (v3)
         try:
             report = run_refresh(
