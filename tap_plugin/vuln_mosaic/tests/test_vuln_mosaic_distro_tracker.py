@@ -324,12 +324,13 @@ class TestUbuntuListings:
             lambda page: page.replace(b"</table>", b"<tr><th>more</th></tr>\n</table>"),
             lambda page: page.replace(b"</table>", b"</table><table summary='tree listing'><tr><th>Mode</th></tr></table>"),
             lambda page: page.replace(b"</table>", b""),
+            lambda page: page.replace(b"tree/active/CVE-2099-0012'", b"tree/active/CVE-2099-00\xff12'"),  # a byte that is not UTF-8 inside a link
             # A table inside the listing table, holding an entry row: its rows are not read, so the page is not.
             lambda page: page.replace(b"</table>", b"<tr><td><table><tr><td><a class='ls-blob' href='/ubuntu-cve-tracker/tree/active/CVE-2099-0044'>x</a></td></tr></table></td></tr>\n</table>"),
             lambda page: page.replace(b"</table>", b"<table><tr><td><a class='ls-blob' href='/ubuntu-cve-tracker/tree/active/CVE-2099-0044'>x</a></td></tr></table></table>"),
             lambda page: page.replace(b"<div class='footer'>", b"<ul class='pager'><li><a href='?ofs=100'>[next]</a></li></ul><div class='footer'>"),
         ],
-        ids=["double-quoted", "renamed-class", "no-rows", "one-row-no-link", "one-row-two-links", "one-row-deeper", "second-header", "second-table", "table-not-closed", "nested-table-in-a-row", "nested-table", "paged"],
+        ids=["double-quoted", "renamed-class", "no-rows", "one-row-no-link", "one-row-two-links", "one-row-deeper", "second-header", "second-table", "table-not-closed", "undecodable", "nested-table-in-a-row", "nested-table", "paged"],
     )
     def test_a_whole_page_the_parser_does_not_account_for_is_unread(self, home, clock, change) -> None:
         """vuln-mosaic-tap#149 review: a page that runs to its end but whose rows the parser cannot read, each and
