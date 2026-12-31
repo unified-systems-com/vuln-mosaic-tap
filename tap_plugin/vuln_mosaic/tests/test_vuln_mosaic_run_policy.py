@@ -228,6 +228,23 @@ def test_a_policy_file_no_run_wrote_is_refused(home, text) -> None:
         load_settings(home)
 
 
+@pytest.mark.spec("req-vuln-mosaic-run-policy-3")
+@pytest.mark.parametrize(
+    "change",
+    [lambda d: d.pop("written_at"), lambda d: d.update(written_at=7), lambda d: d.update(note="by hand"), lambda d: d.pop("sources")],
+    ids=["no-time", "time-not-text", "an-extra-key", "no-sources"],
+)
+def test_a_policy_file_is_the_four_keys_a_run_writes_and_nothing_else(home, change) -> None:
+    """vuln-mosaic-tap#142 review: the document a run writes is version, time, run configuration and sources."""
+    write_run_policy(home)
+    assert load_settings(home).policy_from == TEST_RUN_CONFIGURATION
+    document = json.loads((home / "run-policy.json").read_text())
+    change(document)
+    (home / "run-policy.json").write_text(json.dumps(document))
+    with pytest.raises(SettingsError, match="run-policy.json is not a policy a refresh run wrote"):
+        load_settings(home)
+
+
 @pytest.mark.spec("req-vuln-mosaic-run-policy-4")
 def test_with_no_policy_written_no_age_is_assumed_and_the_held_record_is_still_returned(home) -> None:
     """Before this, a caller outside a run fell back to 3 days when the settings were unreadable. Now none is assumed."""
@@ -321,7 +338,26 @@ def test_where_the_file_says_nothing_the_upgrade_copies_what_that_meant(data_hom
 
 
 @pytest.mark.spec("req-vuln-mosaic-run-policy-5")
-@pytest.mark.parametrize("text", ["{not json", "[]", '{"sources": {"kev": {"max_age_days": 0}}}', '{"sources": {"kev": {"enabled": "yes"}}}'])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[]",
+        '{"sources": {"kev": {"max_age_days": 0}}}',
+        '{"sources": {"kev": {"enabled": "yes"}}}',
+        # vuln-mosaic-tap#142 review: a shape that is not the file's is not "the file says nothing".
+        '{"sources": []}',
+        '{"sources": "all"}',
+        '{"sources": {"kev": []}}',
+        '{"sources": {"kev": "on"}}',
+        '{"sources": {"osv": {"ecosystems": "abc"}}}',
+        '{"sources": {"osv": {"ecosystems": {"PyPI": true}}}}',
+        '{"sources": {"ubuntu_cve_tracker": {"releases": "noble"}}}',
+        '{"sources": {"debian_security_tracker": {"releases": 12}}}',
+        '{"sources": {"nvd": null}}',
+        '{"sources": null}',
+    ],
+)
 def test_a_file_the_upgrade_cannot_read_refuses_the_upgrade(data_home, text) -> None:
     from tap_cares.run_configuration import SettingsInvalidError, migrate_settings
 

@@ -357,7 +357,15 @@ def read_policy(home: str | Path | None = None) -> tuple[dict[str, SourceSetting
         data = json.loads(text)
     except ValueError as exc:
         raise SettingsError(f"{RUN_POLICY_FILE} is not valid JSON: {exc}") from None
-    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("run_configuration"), str):
+    # Exactly the document ``policy_document`` builds: its four keys and nothing else (req-vuln-mosaic-run-policy-3).
+    written = (
+        isinstance(data, dict)
+        and set(data) == {"version", "written_at", "run_configuration", "sources"}
+        and data["version"] == 1
+        and isinstance(data["written_at"], str)
+        and isinstance(data["run_configuration"], str)
+    )
+    if not written:
         raise SettingsError(f"{RUN_POLICY_FILE} is not a policy a refresh run wrote")
     return parse_policy(data.get("sources"), RUN_POLICY_FILE), data["run_configuration"]
 
@@ -396,12 +404,13 @@ def former_file_policy(home: str | Path | None = None) -> dict[str, Any]:
     key, and where it says nothing, what the file meant by that up to version 5 (req-vuln-mosaic-run-policy-5).
     Reads the file as it is, moved keys and all; an unreadable file raises and the upgrade is refused."""
     data = _read_file(home)
-    given = data.get("sources")
-    given = given if isinstance(given, Mapping) else {}
+    # Only a key the file does not have "says nothing". A key holding another shape than the file's (a list or a
+    # word where an object belongs, a word where a list belongs) is an invalid file, and filling in what silence
+    # meant would turn it into sources switched on: refused, naming the key.
+    given = _former_object(data, "sources", "sources")
     sources: dict[str, Any] = {}
     for name in SOURCES:
-        said = given.get(name)
-        said = said if isinstance(said, Mapping) else {}
+        said = _former_object(given, name, f"sources.{name}")
         entry: dict[str, Any] = {
             "enabled": said.get("enabled", FORMER_ENABLED[name]),
             "max_age_days": said.get("max_age_days", FORMER_MAX_AGE_DAYS),
@@ -409,12 +418,30 @@ def former_file_policy(home: str | Path | None = None) -> dict[str, Any]:
         if name == "cvelist":
             entry["mode"] = said.get("mode", "wanted")
         if name == "osv":
-            entry["ecosystems"] = list(said.get("ecosystems", ()))
+            entry["ecosystems"] = _former_list(said, "ecosystems", f"sources.{name}.ecosystems")
         if name in TRACKERS:
-            entry["releases"] = list(said.get("releases", ()))
+            entry["releases"] = _former_list(said, "releases", f"sources.{name}.releases")
         sources[name] = entry
     parse_policy(sources, "settings.json")
     return sources
+
+
+def _former_object(holder: Mapping[str, Any], key: str, where: str) -> Mapping[str, Any]:
+    if key not in holder:
+        return {}
+    value = holder[key]
+    if not isinstance(value, Mapping):
+        raise SettingsError(f"settings invalid at {where}: settings.json holds {json.dumps(value)} where an object belongs")
+    return value
+
+
+def _former_list(holder: Mapping[str, Any], key: str, where: str) -> list[Any]:
+    if key not in holder:
+        return []
+    value = holder[key]
+    if not isinstance(value, list):
+        raise SettingsError(f"settings invalid at {where}: settings.json holds {json.dumps(value)} where a list belongs")
+    return list(value)
 
 
 def _check_csaf(sources: Mapping[str, SourceSettings]) -> None:
