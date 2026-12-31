@@ -19,6 +19,8 @@ under one key always points at the same two things; only whether the edge is the
 from __future__ import annotations
 
 import json
+import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -47,6 +49,9 @@ _KINDS: dict[str, tuple[str, str, dict[str, str]]] = {
 }
 
 
+_CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
+
+
 @dataclass
 class Claim:
     """One statement or rating node, the edges that leave it, and the stream nodes those edges point at."""
@@ -73,8 +78,13 @@ class Claim:
 
     @property
     def group(self) -> str:
-        """What a document is split between: the claims of one CVE stay together, a withdrawal stands alone."""
-        return self.cve or self.key
+        """What a document is split between: the claims of one CVE stay together. A withdrawal carries no edge,
+        so its CVE is read from its key, which names it; that keeps a withdrawal in the document of the claim
+        that replaces it, so a refusal never lands one without the other."""
+        if self.cve:
+            return self.cve
+        named = _CVE.search(self.key)
+        return named.group(0) if named else self.key
 
 
 def claims_of(envelopes: Iterable[Mapping[str, Any]]) -> list[Claim]:
@@ -143,7 +153,7 @@ def _fields_equal(claim: Claim, row: Mapping[str, Any]) -> bool:
 
 
 def _links_query(node_type: str, edge_type: str, target_type: str) -> str:
-    # A traversal takes no ORDER BY or LIMIT, so the read is bounded by the keys it is asked about: one window of
+    # WORKAROUND(unified-systems-com/tap#298): a traversal takes no ORDER BY or LIMIT, so the read is bounded by the keys it is asked about: one window of
     # keys the claims' own paged read already returned.
     return (
         f"MATCH (c:{node_type})-[e:{edge_type}]->(t:{target_type}) WHERE c.data.source = $source AND c.data.state = $state "
@@ -151,14 +161,19 @@ def _links_query(node_type: str, edge_type: str, target_type: str) -> str:
     )
 
 
-def read_links(execute: Execute | None, kind: str, edge_type: str, keys: Iterable[str]) -> set[str]:
-    """Of ``keys``, the current claims of ``kind`` that have an edge of ``edge_type`` on the grid. Raises when the
-    grid cannot be read: the caller then sends every claim, as it did before there was anything to skip."""
+def read_links(execute: Execute | None, kind: str, edge_type: str, keys: Iterable[str]) -> Counter[str]:
+    """How many edges of ``edge_type`` each current claim of ``kind`` has on the grid, for the claims in the key
+    ranges of ``keys``. Raises when the grid cannot be read: the caller then sends every claim, as it did before
+    there was anything to skip.
+
+    A read asks for a range of keys, not a list of them, so it also returns this producer's other current claims
+    whose keys fall inside the range. The windows cap how many keys one read is asked about, not how many rows it
+    returns; the rows are at most this producer's current claims of the kind."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute  # late: the refresh core stays Django-free
     node_type, source, targets = _KINDS[kind]
     ordered = sorted(set(keys))
-    linked: set[str] = set()
+    linked: Counter[str] = Counter()
     query = _links_query(node_type, edge_type, targets[edge_type])
     for start in range(0, len(ordered), WINDOW):
         window = ordered[start : start + WINDOW]
@@ -211,7 +226,8 @@ def changed_only(
         out.claims.extend(candidates)
         return out
     for claim in candidates:
-        if all(claim.key in linked[(claim.kind, edge["edge"]["edge_type"])] for edge in claim.edges):
+        carried = Counter(edge["edge"]["edge_type"] for edge in claim.edges)
+        if all(linked[(claim.kind, edge_type)][claim.key] >= count for edge_type, count in carried.items()):
             if claim.kind == STATEMENT:
                 out.statements_unchanged += 1
             else:
