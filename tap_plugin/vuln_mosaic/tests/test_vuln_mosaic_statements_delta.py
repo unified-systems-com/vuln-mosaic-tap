@@ -143,6 +143,28 @@ def test_a_cna_rating_held_with_its_edge_is_unchanged_and_one_without_is_sent() 
 
 
 @pytest.mark.spec("req-vuln-mosaic-ratings-7")
+def test_a_claim_with_fewer_edges_of_a_type_than_it_carries_is_sent() -> None:
+    envelopes = _rating(1)
+    second = dict(envelopes[1], entity=dict(envelopes[1]["entity"], ref="r1.second"))
+    envelopes.append(second)  # two edges of one type on the one claim
+    one = {"rows": [{"source_key": f"cna:{ORG}:CVE-2099-0001#"}]}
+    assert vex_delta.changed_only(envelopes, {}, _held(_rating(1)), lambda q, i: one).ratings_unchanged == 0
+    two = {"rows": one["rows"] * 2}
+    assert vex_delta.changed_only(envelopes, {}, _held(_rating(1)), lambda q, i: two).ratings_unchanged == 1
+
+
+@pytest.mark.spec("req-vuln-mosaic-ratings-8")
+def test_a_withdrawal_travels_with_the_claim_that_replaces_it() -> None:
+    from tap_plugin.vuln_mosaic.collectors.refresh.collector import _groups
+
+    old = vex_delta.Claim(vex_delta.STATEMENT, '["ubuntu-uct", "CVE-2099-0001", "examplelib", "jammy", "deferred"]', {"node": {"state": "withdrawn"}})
+    (new,) = vex_delta.claims_of(_rating(1))
+    other = vex_delta.claims_of(_rating(2))[0]
+    assert old.cve is None and old.group == new.group == "CVE-2099-0001"
+    assert [sorted(c.key for c in group) for group in _groups([old, other, new])] == [sorted([old.key, new.key]), [other.key]]
+
+
+@pytest.mark.spec("req-vuln-mosaic-ratings-7")
 def test_edges_that_cannot_be_read_skip_nothing() -> None:
     def execute(query: str, inputs: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("the grid is away")
