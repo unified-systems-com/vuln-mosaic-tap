@@ -1,148 +1,32 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vuln_mosaic settings",
-  "description": "Operator choices for the vuln_mosaic collector. Lives at <home>/settings.json on the operator's filesystem; never read from the grid (req-vuln-mosaic-settings).",
+  "description": "Where the vuln_mosaic collector fetches from, and the lookup path's immediate_fetch. Lives at <home>/settings.json on the operator's filesystem; never read from the grid (req-vuln-mosaic-settings).",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "sources": {
-      "description": "Per-source switches, keyed by source name. A source not listed keeps its default.",
+      "description": "Where sources are fetched from. What a run fetches (each source on or off, its maximum age, the cvelist mode, the OSV ecosystems, the tracker releases) is the refresh run configuration's, not this file's (req-vuln-mosaic-run-policy).",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "cvelist": {
-          "description": "CVE Record v5 records from the CVE Program's cvelistV5 repository.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default true.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "A dataset checked longer ago than this is stale. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            },
-            "mode": {
-              "description": "wanted (default) holds only the ids consumers ask for; full holds every record (about 0.7 GB).",
-              "enum": [
-                "wanted",
-                "full"
-              ]
-            }
-          }
-        },
-        "kev": {
-          "description": "The CISA Known Exploited Vulnerabilities catalog, held as one file.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default true.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "A dataset checked longer ago than this is stale. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            }
-          }
-        },
-        "epss": {
-          "description": "The FIRST EPSS daily scores, held as one file.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default true.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "A dataset checked longer ago than this is stale. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            }
-          }
-        },
-        "nvd": {
-          "description": "NVD API 2.0 records for the wanted ids. Off by default.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default false.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "A dataset checked longer ago than this is stale. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            }
-          }
-        },
-        "osv": {
-          "description": "OSV advisories, one whole zip per ecosystem. Off by default; large (Wolfi 300 MB, Chainguard 1.07 GB, Ubuntu 777 MB), and every enabled ecosystem costs about twice its zip on disk because two builds are kept.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default false.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "A dataset checked longer ago than this is stale. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            },
-            "ecosystems": {
-              "description": "Ecosystem names to hold, each of which must also appear in the bucket's ecosystems.txt. A name becomes a directory name, so it is restricted here.",
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._:-]{0,63}$"
-              },
-              "uniqueItems": true
-            }
-          }
-        },
-        "ghsa": {
-          "description": "GitHub Security Advisories (the advisory-database repository), for the wanted GHSA ids. Off by default; the first fetch downloads about 48 MB of tree data, and advisories are read only for the ids consumers ask for. Egress host: github.com.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default false.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "A dataset checked longer ago than this is stale. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            }
-          }
-        },
         "csaf_vex": {
-          "description": "CSAF 2.0 VEX documents from the publishers' own feeds, for the CVEs the grid holds, written as VEX statements and CVSS ratings (req-vuln-mosaic-csaf-vex). Replaces the removed `alas` source. Off by default; when enabled, every feed is named here and none is assumed. Egress hosts: each feed's provider-metadata and VEX directory hosts.",
+          "description": "The CSAF 2.0 VEX publishers the csaf_vex source reads when the run configuration turns it on (req-vuln-mosaic-csaf-vex). Every feed is named here and none is assumed. Egress hosts: each feed's provider-metadata and VEX directory hosts.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default false.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "The dataset is stale once its last whole check is older than this. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            },
             "feeds": {
               "description": "The CSAF publishers to read. Required, and not empty, when the source is enabled.",
               "type": "array",
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["name", "provider_metadata_url", "vex_directory_url", "product_mapper"],
+                "required": [
+                  "name",
+                  "provider_metadata_url",
+                  "vex_directory_url",
+                  "product_mapper"
+                ],
                 "properties": {
                   "name": {
                     "description": "The operator's short name for the feed; it prefixes the feed's records in the store.",
@@ -161,60 +45,12 @@
                   },
                   "product_mapper": {
                     "description": "How the publisher's product ids become package streams. Only Amazon Linux's is built.",
-                    "enum": ["amazon_linux"]
+                    "enum": [
+                      "amazon_linux"
+                    ]
                   }
                 }
               }
-            }
-          }
-        },
-        "ubuntu_cve_tracker": {
-          "description": "The Ubuntu CVE Tracker's file for each CVE the grid holds (git.launchpad.net/ubuntu-cve-tracker), one request per CVE, one at a time, written as VEX statements on the listed releases and as Ubuntu's priority ratings (req-vuln-mosaic-distro-tracker). Off by default. Egress host: git.launchpad.net.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default false.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "A dataset checked longer ago than this is stale; a held tracker file is read again once its last check is older than this. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            },
-            "releases": {
-              "description": "The tracker release keys to read, as the tracker writes them: a codename (jammy, noble), or a pocket and a codename (esm-infra/focal, esm-apps/jammy, fips-updates/jammy). Required and not empty when the source is enabled; no release is assumed. A claim on a release not listed is not written, and one already written is withdrawn the next time its CVE is read.",
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9-]*(/[a-z][a-z0-9-]*)?(?![\\s\\S])"
-              },
-              "uniqueItems": true
-            }
-          }
-        },
-        "debian_security_tracker": {
-          "description": "The Debian security tracker's JSON (security-tracker.debian.org/tracker/data/json), one conditional download per run, written as VEX statements and urgency ratings for the CVEs the grid holds on the listed releases (req-vuln-mosaic-distro-tracker). Off by default. About 18 MB gzipped and 105 MB expanded (2026-12-28); two builds are kept. Egress host: security-tracker.debian.org.",
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "description": "Whether the refresh fetches this source. Default false.",
-              "type": "boolean"
-            },
-            "max_age_days": {
-              "description": "A dataset checked longer ago than this is stale. Default 3.",
-              "type": "integer",
-              "minimum": 1
-            },
-            "releases": {
-              "description": "The Debian codenames to read (bookworm, trixie). Required and not empty when the source is enabled; no release is assumed. A claim on a release not listed is not written, and one already written is withdrawn on the next run.",
-              "type": "array",
-              "items": {
-                "type": "string",
-                "pattern": "^[a-z][a-z0-9-]*(?![\\s\\S])"
-              },
-              "uniqueItems": true
             }
           }
         }

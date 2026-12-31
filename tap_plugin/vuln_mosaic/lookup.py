@@ -16,7 +16,7 @@ from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.advisories import ParsedAdvisory, extract_advisory
 from tap_plugin.vuln_mosaic.ids import MAL_ID_RE, validate_cve_id, validate_ghsa_id, validate_osv_id
 from tap_plugin.vuln_mosaic.locking import LockBusy, writer_lock
-from tap_plugin.vuln_mosaic.settings import SettingsError, load_settings
+from tap_plugin.vuln_mosaic.settings import NO_POLICY, NO_POLICY_MAX_AGE_DAYS, SettingsError, load_settings
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts, is_stale
 from tap_plugin.vuln_mosaic.store import RecordStore, fetch_record
 from tap_plugin.vuln_mosaic.wanted import request_id
@@ -31,6 +31,8 @@ class DatasetInfo:
     checked_at: str | None
     source_version: str | None
     stale: bool | None  # None is unobserved, never "fresh"
+    #: Why a held dataset reads stale when no maximum age is known: no age is assumed (req-vuln-mosaic-run-policy-4).
+    stale_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -41,8 +43,14 @@ class LookupResult:
     reason: str | None = None
 
 
+#: Stand-ins for a maximum age when none is known. Either reads every observed dataset as stale; neither is a default.
+_UNREADABLE_MAX_AGE_DAYS = -1
+_NO_AGE = {NO_POLICY_MAX_AGE_DAYS: NO_POLICY, _UNREADABLE_MAX_AGE_DAYS: "the settings or the run policy are unreadable"}
+
+
 def _info(facts: DatasetFacts, max_age_days: int) -> DatasetInfo:
-    return DatasetInfo(facts.as_of, facts.checked_at, facts.source_version, is_stale(facts.checked_at, max_age_days))
+    stale = is_stale(facts.checked_at, max_age_days)
+    return DatasetInfo(facts.as_of, facts.checked_at, facts.source_version, stale, _NO_AGE.get(max_age_days) if stale else None)
 
 
 def _max_age(home: Path, source: str = "cvelist") -> int:
@@ -52,7 +60,7 @@ def _max_age(home: Path, source: str = "cvelist") -> int:
     try:
         return load_settings(home).sources[source].max_age_days
     except SettingsError:
-        return 3
+        return _UNREADABLE_MAX_AGE_DAYS
 
 
 EPSS_ARTIFACT = "epss_scores.csv.gz"
@@ -114,7 +122,7 @@ class RunCache:
                 self._settings = load_settings(self.root)
             except SettingsError as exc:
                 self._settings = exc
-        return 3 if isinstance(self._settings, SettingsError) else self._settings.sources[source].max_age_days
+        return _UNREADABLE_MAX_AGE_DAYS if isinstance(self._settings, SettingsError) else self._settings.sources[source].max_age_days
 
     def file_info(self, source: str) -> DatasetInfo:
         if source not in self._infos:
@@ -330,6 +338,8 @@ def get_ghsa(ghsa_id: str, *, home: Path | None = None, queue: bool = True) -> G
         settings = load_settings(root)
     except SettingsError as exc:
         return GhsaResult(NOT_FETCHED, None, _info(facts, age), f"settings invalid: {exc}")
+    if settings.policy_from is None:
+        return GhsaResult(NOT_FETCHED, None, _info(facts, age), f"{NO_POLICY}; not queued")
     if not settings.sources["ghsa"].enabled:
         # Nothing would ever drain the spool entry, and the spool is bounded and shared with CVE misses.
         return GhsaResult(NOT_FETCHED, None, _info(facts, age), "the ghsa source is not enabled; not queued")
@@ -509,7 +519,7 @@ def _file_info(root: Path, source: str) -> DatasetInfo:
     try:
         age = load_settings(root).sources[source].max_age_days
     except SettingsError:
-        age = 3
+        age = _UNREADABLE_MAX_AGE_DAYS
     return _info(files.read_facts(root, source), age)
 
 

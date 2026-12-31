@@ -294,7 +294,7 @@ def test_the_schema_accepts_a_publisher_and_still_refuses_anything_else() -> Non
 
     from tap_cares.run_configuration import check_declaration, validation_errors
 
-    assert cls.CONFIG_SCHEMA_VERSION == 5  # raised since: max_nodes_per_run (-22), then the grid choices (-23)
+    assert cls.CONFIG_SCHEMA_VERSION == 6  # raised since: max_nodes_per_run (-22), the grid choices (-23), the sources (run-policy-1)
     declaration = check_declaration(cls)
     base = {"cvss_overwrite_sources": [], "csaf_vex_max_concurrent_requests": 1, **GRID_ON}
     assert not validation_errors(declaration, {**base, "cvss_source_precedence": list(DEFAULT_ORDER)})

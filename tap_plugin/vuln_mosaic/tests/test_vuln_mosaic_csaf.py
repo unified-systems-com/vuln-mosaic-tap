@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from tap_plugin.vuln_mosaic import csaf, ratings, vex, vex_csaf
 from tap_plugin.vuln_mosaic.integrity import IntegrityError
-from tap_plugin.vuln_mosaic.settings import SettingsError
+from tap_plugin.vuln_mosaic.settings import SettingsError, parse_file
 from tap_plugin.vuln_mosaic.sources import csaf_vex as source
 from tap_plugin.vuln_mosaic.store import RecordStore
 
@@ -82,7 +82,7 @@ class TestSettings:
         assert source.hosts(_settings()) == frozenset({"alas.aws.amazon.com"})
 
     def test_an_enabled_source_names_its_feeds(self) -> None:
-        with pytest.raises(SettingsError, match="names its feeds"):
+        with pytest.raises(SettingsError, match=r"sources\.csaf_vex\.feeds: the run configuration turns csaf_vex on, and settings.json names no feed"):
             run_settings({"sources": {"csaf_vex": {"enabled": True}}})
 
     @pytest.mark.spec("req-vuln-mosaic-csaf-vex-9")
@@ -90,7 +90,7 @@ class TestSettings:
     def test_the_removed_alas_key_is_refused_by_name(self, given: dict) -> None:
         """Explicit over silent: a settings file that still names the removed source says where its claims went."""
         with pytest.raises(SettingsError, match=r"sources\.alas: the alas source was removed.*csaf_vex"):
-            run_settings({"sources": {"alas": given}})
+            parse_file({"sources": {"alas": given}})
 
     @pytest.mark.parametrize(
         "bad",

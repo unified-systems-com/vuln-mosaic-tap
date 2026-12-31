@@ -27,7 +27,7 @@ from tap_plugin.vuln_mosaic.outcome import (
     SourceOutcome,
 )
 from tap_plugin.vuln_mosaic.progress import COMPLETE, FAILED, GRID_READ, PARTIAL, Progress, source_phase
-from tap_plugin.vuln_mosaic.settings import Settings, load_settings, run_grid
+from tap_plugin.vuln_mosaic.settings import NO_POLICY, NoRunPolicy, Settings, load_settings, run_grid
 from tap_plugin.vuln_mosaic.sources import (
     csaf_vex,
     cvelist,
@@ -74,6 +74,13 @@ def run_refresh(
     """Run every enabled source once under the writer lock. One source failing never skips the rest."""
     root = resolve_home(home)
     settings = settings or load_settings(root)
+    if settings.policy_from is None:
+        # Outside a collector run there is no run configuration: the policy is the one the last run wrote, and with
+        # none written nothing says which sources to fetch. Refused, never guessed (req-vuln-mosaic-run-policy-4).
+        raise NoRunPolicy(
+            f"{NO_POLICY}: which sources a refresh fetches is the vuln_mosaic:refresh run configuration's, and this "
+            "refresh uses the policy the last collector run wrote. Run the collector once first."
+        )
     progress = progress or Progress()
     report = RunReport()
     with writer_lock(root):

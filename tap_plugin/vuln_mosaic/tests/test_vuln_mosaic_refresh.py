@@ -12,7 +12,7 @@ from tap_plugin.vuln_mosaic import refresh as refresh_mod
 from tap_cares.tests.fakes import fake_config
 from tap_plugin.vuln_mosaic.locking import LockBusy, writer_lock
 
-from .conftest import GRID_ON, PUBLISHED_SSVC, FakeOpener, corpus, fetcher_for, grid_config, run_settings
+from .conftest import GRID_ON, PUBLISHED_SSVC, FakeOpener, corpus, fetcher_for, file_part, grid_config, run_settings, sources_config
 from .test_vuln_mosaic_cvelist import seed as seed_upstream, want
 from .test_vuln_mosaic_files_sources import EPSS_URL, KEV_URL, epss_body, kev_body
 
@@ -126,7 +126,7 @@ def replay(report, kw):
     return report
 
 
-def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwrite=("CNA",), precedence=("CNA",), refresh=None, limit=None):
+def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwrite=("CNA",), precedence=("CNA",), refresh=None, limit=None, raw_sources=None, raw_file=None):
     """Run the collector the way core does, on a context core owns, and seal the report it built.
 
     ``run_refresh`` is replaced by one replaying ``report`` (or by ``refresh``); the settings file is
@@ -138,14 +138,15 @@ def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwri
     from tap_cares.run_report import seal
 
     grid = None
+    sources = sources_config((settings or {}).get("sources") if raw_sources is None else raw_sources)
     if settings is not None:
-        # A test's ``grid`` key is the run configuration's (conftest.run_settings); the rest is the settings file.
-        settings = dict(settings)
-        grid = settings.pop("grid", None)
-        (home / "settings.json").write_text(json.dumps(settings))
+        # A test's ``grid`` and ``sources`` are the run configuration's (conftest.run_settings); the feeds, the
+        # mirrors and ``immediate_fetch`` are the settings file's.
+        grid = settings.get("grid")
+        (home / "settings.json").write_text(json.dumps(file_part(settings) if raw_file is None else raw_file))
     seen: dict = {}
     monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or replay(report, kw)))
-    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence), "csaf_vex_max_concurrent_requests": 1, **grid_config(grid), **({} if limit is None else {"max_nodes_per_run": limit})})
+    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence), "csaf_vex_max_concurrent_requests": 1, "sources": sources, **grid_config(grid), **({} if limit is None else {"max_nodes_per_run": limit})})
     # No run behind this context: the collector is driven directly, with no CollectionJob (tap#1737).
     ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
     raised = False
@@ -358,7 +359,7 @@ def test_the_collector_is_configurable_and_the_list_is_required() -> None:
     from tap_cares.run_configuration import check_declaration, validation_errors
 
     declaration = check_declaration(cls)
-    assert declaration.configurable and declaration.schema_version == 5
+    assert declaration.configurable and declaration.schema_version == 6
     order = {"cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1, **GRID_ON}
     assert validation_errors(declaration, {"cvss_overwrite_sources": [], **order}) == []
     assert validation_errors(declaration, {"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"], **order}) == []

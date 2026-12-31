@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from tap_plugin.vuln_mosaic.collectors.refresh.gridread import read_grid_ids
 from tap_plugin.vuln_mosaic.collectors.refresh.gridwrite import enrich_grid
-from tap_plugin.vuln_mosaic import vex_delta
+from tap_plugin.vuln_mosaic import files, vex_delta
 from tap_plugin.vuln_mosaic.csaf_cvss import PREFIX as CSAF_PREFIX
 from tap_plugin.vuln_mosaic.csaf_cvss import held_namespaces, namespace_problem, ranked, settings_problem
 from tap_plugin.vuln_mosaic.enrich import CVSS_SOURCES, precedence_conflicts
@@ -41,7 +41,17 @@ from tap_plugin.vuln_mosaic.progress import (
     source_phase,
 )
 from tap_plugin.vuln_mosaic.refresh import ORDER, run_refresh
-from tap_plugin.vuln_mosaic.settings import GridSettings, Settings, SettingsError, load_settings, run_grid
+from tap_plugin.vuln_mosaic.settings import (
+    SOURCES_SCHEMA,
+    GridSettings,
+    Settings,
+    SettingsError,
+    former_file_policy,
+    run_grid,
+    policy_text,
+    run_settings,
+)
+from tap_plugin.vuln_mosaic.staleness import utcnow
 from tap_plugin.vuln_mosaic.sources import (
     csaf_vex,
     cvelist,
@@ -74,6 +84,7 @@ if TYPE_CHECKING:
 _SITE_STARTED = "3bd9"
 _SITE_SETTINGS = "5431"
 _SITE_HOME = "7c0e"
+_SITE_POLICY = "4a7d"
 _SITE_BUSY = "c2f7"
 _SITE_FINISHED = "f2d3"
 _SITE_GRID_WRITE_FAILED = "3e88"
@@ -123,12 +134,13 @@ _PRECEDENCE_ENTRY = "^(?:" + "|".join(CVSS_SOURCES) + "|" + CSAF_PREFIX + r"\S+)
 #: An entity-type slug, as core spells one: ``<plugin>__<type>``.
 _TYPE_SLUG = "^[a-z][a-z0-9_]{0,63}__[a-z][a-z0-9_]{0,63}(?![\\s\\S])"
 REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
-    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v5.json",
+    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v6.json",
     "title": "vuln_mosaic refresh",
     "description": "What the refresh reads from the grid, and how it writes what it holds onto the grid's vulnerability records.",
     "type": "object",
     "additionalProperties": False,
     "required": [
+        "sources",
         "grid_enabled",
         "grid_vulnerability_types",
         "grid_enrich_enabled",
@@ -137,6 +149,7 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
         "csaf_vex_max_concurrent_requests",
     ],
     "properties": {
+        "sources": SOURCES_SCHEMA,
         "grid_enabled": {
             "type": "boolean",
             "title": "Read vulnerability ids from the grid",
@@ -283,6 +296,16 @@ def _require_grid_choices(settings: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _copy_file_policy(settings: dict[str, Any]) -> dict[str, Any]:
+    """Step 5->6: version 6 adds ``sources``, the run policy that was settings.json's (req-vuln-mosaic-run-policy-5;
+    George, Q476, 2026-12-31). The step copies what the file in the plugin data directory says for each moved key and,
+    where the file says nothing, what that meant up to version 5 (cvelist, kev and epss on, the rest off, 3 days,
+    mode wanted, no ecosystem, no release). It reads that file, which no earlier step did: the values exist nowhere
+    else. A step has nowhere to print, so the copied values are named by the first run after it, which refuses the
+    file while it still carries the moved keys and lists each with the value held here."""
+    return {**settings, "sources": former_file_policy()}
+
+
 def _carry_forward(settings: dict[str, Any]) -> dict[str, Any]:
     """Step 3->4: version 4 adds the optional ``max_nodes_per_run`` (req-vuln-mosaic-enrich-22). A version 3
     configuration is valid as it stands, and not setting the field means no limit, so nothing is added to it."""
@@ -295,13 +318,14 @@ class VulnMosaicRefreshCollector(CollectorBase):
     # configurable collector's configurations are an operator's (req-tap-cares-runconfig-seed-guard-2): the editor,
     # the API or a boot profile `configurations` entry, never this plugin's seed. The dataset and mirror settings
     # stay in the operator settings file.
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 5
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 6
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = REFRESH_CONFIG_SCHEMA
     CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {
         2: _require_precedence,
         3: _require_csaf_concurrency,
         4: _carry_forward,
         5: _require_grid_choices,
+        6: _copy_file_policy,
     }
     # One run at a time (req-tap-cares-runconfig-concurrency-1): overlapping runs would race the same
     # grid writes, whichever configuration each runs.
@@ -330,7 +354,8 @@ class VulnMosaicRefreshCollector(CollectorBase):
             ctx.report.error(_SITE_PRECEDENCE, "PRECEDENCE_DISAGREES_WITH_OVERWRITE", refused)
             raise PrecedenceRefusedError(refused)
         try:
-            settings = replace(load_settings(), grid=grid_settings(self.config.settings))
+            configuration = str(self.config.run_configuration_entity_id)
+            settings = replace(run_settings(None, self.config.settings["sources"], configuration), grid=grid_settings(self.config.settings))
         except PluginDataDirectoryError as exc:
             # Core hands the directory out and provisions it at boot; this plugin never creates it (req-vuln-mosaic-data-home).
             ctx.report.set_summary(f"The plugin data directory is not available; no source was fetched: {exc}"[:400])
@@ -339,6 +364,14 @@ class VulnMosaicRefreshCollector(CollectorBase):
         except SettingsError as exc:
             ctx.report.set_summary(f"Settings invalid; no source was fetched: {exc}"[:400])
             ctx.report.error(_SITE_SETTINGS, "SETTINGS_INVALID", str(exc))
+            raise VulnMosaicRefreshError(ctx.report.summary) from None
+        try:
+            # What this run does, for the callers outside it: lookups, panels and the management command read this
+            # file, never the grid (req-vuln-mosaic-run-policy-3). Written before any source runs, whole or not at all.
+            files.publish_run_policy(resolve_home(), policy_text(self.config.settings["sources"], configuration, utcnow().isoformat()))
+        except (OSError, files.StagingError, PluginDataDirectoryError) as exc:
+            ctx.report.set_summary(f"The run policy could not be written to the plugin data directory; no source was fetched: {exc}"[:400])
+            ctx.report.error(_SITE_POLICY, "RUN_POLICY_UNWRITTEN", str(exc))
             raise VulnMosaicRefreshError(ctx.report.summary) from None
         csaf_refused = settings_problem(self.config.settings["cvss_source_precedence"], settings)
         if csaf_refused is not None:
@@ -426,8 +459,8 @@ class VulnMosaicRefreshCollector(CollectorBase):
         settings = None
         if home is not None:
             try:
-                settings = load_settings(home)
-                checks.append(check_pass("SETTINGS_VALID", "settings.json is valid (or absent: defaults apply)."))
+                settings = run_settings(home, config.settings.get("sources"), str(config.run_configuration_entity_id))
+                checks.append(check_pass("SETTINGS_VALID", "settings.json (or its absence) and the run configuration's sources agree."))
             except SettingsError as exc:
                 checks.append(check_fail("SETTINGS_INVALID", str(exc), readiness_status=CollectorReadinessStatus.MISCONFIGURED))
         if settings is not None and home is not None and ranked(config.settings.get("cvss_source_precedence") or ()):

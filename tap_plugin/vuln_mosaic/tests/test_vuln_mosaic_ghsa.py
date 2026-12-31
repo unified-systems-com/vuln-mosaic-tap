@@ -16,7 +16,7 @@ from tap_plugin.vuln_mosaic.sources import ghsa
 from tap_plugin.vuln_mosaic.store import RecordStore, fetch_record
 from tap_plugin.vuln_mosaic.wanted import ingest_spool, request_id, scan_wanted_files
 
-from .conftest import CORPUS, Upstream, make_context, run_settings
+from .conftest import CORPUS, Upstream, make_context, run_settings, write_run_policy
 
 TARBALL = "GHSA-rj44-3777-mh5x"  # unreviewed; CVSS v4 only
 TOCTOU = "GHSA-fmf4-pr35-46c2"  # unreviewed; CVSS v3.1 (6.3 on GitHub's API)
@@ -308,7 +308,14 @@ def test_get_ghsa_withdrawn_is_never_live(home, adb, clock) -> None:  # ghsa-6
     assert result.state == WITHDRAWN and result.advisory.withdrawn == "2026-10-01T00:00:00Z"
 
 
-def test_get_ghsa_off_source_queues_nothing(home) -> None:  # ghsa-6: no undrainable spool entry on a default install
+def test_get_ghsa_with_no_run_policy_queues_nothing(home) -> None:  # run-policy-4: nothing says the source is on
+    first = get_ghsa(TOCTOU, home=home)
+    assert first.state == NOT_FETCHED and first.reason == "no refresh run has written its policy yet; not queued"
+    assert not (home / "spool").exists() or not list((home / "spool").iterdir())
+
+
+def test_get_ghsa_off_source_queues_nothing(home) -> None:  # ghsa-6: no undrainable spool entry while the source is off
+    write_run_policy(home)
     first = get_ghsa(TOCTOU, home=home)
     assert first.state == NOT_FETCHED and "not enabled" in first.reason
     assert first.dataset.stale is None  # unobserved, never fresh
@@ -316,8 +323,7 @@ def test_get_ghsa_off_source_queues_nothing(home) -> None:  # ghsa-6: no undrain
 
 
 def test_get_ghsa_enabled_source_queues_a_miss(home) -> None:  # ghsa-6
-    home.mkdir(parents=True)
-    (home / "settings.json").write_text(json.dumps(ENABLED))
+    write_run_policy(home, ENABLED["sources"])
     first = get_ghsa(TOCTOU, home=home)
     assert first.state == NOT_FETCHED and first.reason == "queued for the next refresh"
     assert (home / "spool" / TOCTOU).exists()

@@ -19,7 +19,7 @@ from tap_plugin.vuln_mosaic.lookup import FOUND
 from tap_plugin.vuln_mosaic.records import CnaRating, extract_record
 from tap_plugin.vuln_mosaic.store import RecordStore
 
-from .conftest import GRID_ON, as_submit, run_settings
+from .conftest import GRID_ON, as_submit, run_settings, sources_config
 
 CVE = "CVE-2099-0004"
 ORG = "00000000-0000-4000-8000-000000000004"
@@ -369,8 +369,7 @@ class TestTheCollectorSubmitsOnce:
         ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
         submitted: list = []
         monkeypatch.setattr(ctx, "submit_grift", lambda doc, **kw: submitted.append((doc, kw)) or SimpleNamespace(errors=list(errors)))
-        settings = {"sources": {name: {"enabled": False} for name in ("cvelist", "kev", "epss")}}
-        (home / "settings.json").write_text(json.dumps(settings))
+        config = replace(config, settings={**config.settings, "sources": sources_config({name: {"enabled": False} for name in ("cvelist", "kev", "epss")})})
         mod.VulnMosaicRefreshCollector(config).run(ctx)
         return submitted, seal(ctx.report, raised=False)
 

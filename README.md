@@ -68,16 +68,18 @@ The refresh implements `run(self, ctx)` and reports only through the run report:
 
 ## Ubuntu and Debian security trackers
 
-Two sources read the distributions' own per-release status for each CVE the grid holds, and write it as VEX statements and ratings (`req-vuln-mosaic-distro-tracker`). Both are off by default. Each one names the releases it reads, and nothing defaults that list. They are set in `settings.json`, not in the run configuration:
+Two sources read the distributions' own per-release status for each CVE the grid holds, and write it as VEX statements and ratings (`req-vuln-mosaic-distro-tracker`). Each one names the releases it reads, and nothing defaults that list. From v0.16 they are set in the run configuration's `sources`, not in `settings.json`:
 
 ```json
 {
   "sources": {
-    "ubuntu_cve_tracker": {"enabled": true, "releases": ["jammy", "noble", "esm-apps/jammy"]},
-    "debian_security_tracker": {"enabled": true, "releases": ["bookworm", "trixie"]}
+    "ubuntu_cve_tracker": {"enabled": true, "max_age_days": 3, "releases": ["jammy", "noble", "esm-apps/jammy"]},
+    "debian_security_tracker": {"enabled": true, "max_age_days": 3, "releases": ["bookworm", "trixie"]}
   }
 }
 ```
+
+(The other seven sources are stated beside them; see *Configuring the refresh*.)
 
 - `ubuntu_cve_tracker` fetches the Ubuntu CVE Tracker's file for each grid CVE, one at a time, from `git.launchpad.net`.
 - `debian_security_tracker` fetches the Debian tracker's JSON once per run, conditionally (about 18 MB gzipped), from `security-tracker.debian.org`.
@@ -104,12 +106,31 @@ The CVE panel shows the same notice wherever it shows NVD data.
 
 ## Configuring the refresh
 
-`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 5. The six settings below are required, and nothing defaults any of them. A seventh, `max_nodes_per_run`, is optional: leave it out and a run patches every vulnerability node it can, a batch at a time; set it and a run stops after patching that many and leaves the rest for the next run.
+`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 6. The seven settings below are required, and nothing defaults any of them. An eighth, `max_nodes_per_run`, is optional: leave it out and a run patches every vulnerability node it can, a batch at a time; set it and a run stops after patching that many and leaves the rest for the next run.
+
+**Upgrading from v0.15.x (breaking): the sources' switches moved from `settings.json` to the run configuration.** Which sources are on, each one's `max_age_days`, `cvelist`'s `mode`, `osv`'s `ecosystems` and the trackers' `releases` are now the run configuration's `sources` object (version 6), key for key. `settings.json` keeps only `sources.csaf_vex.feeds`, `mirror` and `immediate_fetch`.
+
+1. **The first run after upgrading is refused, by design.** At its start the run configuration is upgraded to version 6 and saved: each moved key is copied from `settings.json`. The run then stops, because the file still carries those keys, and its error lists every one with the value in the file and the value now in the run configuration.
+2. **Check that list, then remove those keys from `settings.json`.** The next run proceeds.
+3. **Do not remove the keys before that first run.** The upgrade copies from the file. Where the file says nothing it fills in what that used to mean: `cvelist`, `kev` and `epss` on; `nvd`, `osv`, `ghsa`, `csaf_vex` and both trackers off; `max_age_days` 3; `mode` `wanted`; no ecosystem; no release. A source you had turned on in the file would be off if its key were gone before the copy.
+4. A new run configuration is created at version 6 and states every value itself.
+5. Lookups, panels and the `vuln_mosaic_refresh` command read the policy the last run wrote (`run-policy.json` in the data directory). Until a run has written one, held datasets read stale, a GHSA miss is not queued, and the command refuses to run. A lookup used to assume 3 days when the settings were unreadable; it no longer assumes any age.
 
 **Upgrading from v0.14.x (breaking).** This release needs tap 0.10 and runs on a fresh 0.10 grid only. What a run does with the grid moved out of `settings.json` into the run configuration: `grid.enabled` is now `grid_enabled`, `grid.vulnerability_types` is `grid_vulnerability_types`, and `grid.enrich.enabled` is `grid_enrich_enabled`. In `settings.json` leaving them out meant on, for `compliance_core__compliance_vulnerability`; the run configuration has no default for any of them, so state all three. A `settings.json` that still has a `grid` block is refused, so remove the block. A configuration at version 4 is refused at run start until it is re-saved at version 5 with the three fields. A run also refuses `grid_enrich_enabled: true` with `grid_enabled: false` (that combination used to write nothing, silently), and `grid_enabled: true` with an empty type list.
 
 ```json
 {
+  "sources": {
+    "cvelist": {"enabled": true, "max_age_days": 3, "mode": "wanted"},
+    "kev": {"enabled": true, "max_age_days": 3},
+    "epss": {"enabled": true, "max_age_days": 3},
+    "nvd": {"enabled": false, "max_age_days": 3},
+    "osv": {"enabled": false, "max_age_days": 3, "ecosystems": []},
+    "ghsa": {"enabled": false, "max_age_days": 3},
+    "csaf_vex": {"enabled": false, "max_age_days": 3},
+    "ubuntu_cve_tracker": {"enabled": false, "max_age_days": 3, "releases": []},
+    "debian_security_tracker": {"enabled": false, "max_age_days": 3, "releases": []}
+  },
   "grid_enabled": true,
   "grid_vulnerability_types": ["compliance_core__compliance_vulnerability"],
   "grid_enrich_enabled": true,
@@ -119,6 +140,7 @@ The CVE panel shows the same notice wherever it shows NVD data.
 }
 ```
 
+- `sources` (v6): every source, each with `enabled` and `max_age_days` (a dataset checked longer ago is stale), plus `cvelist`'s `mode` (`wanted` or `full`), `osv`'s `ecosystems` and each tracker's `releases`. All of it is required. `csaf_vex` on needs at least one feed in `settings.json`, and a tracker on needs at least one release, or the run refuses the configuration (`req-vuln-mosaic-run-policy`).
 - `grid_enabled`, `grid_vulnerability_types`, `grid_enrich_enabled` (v5): whether a run reads the vulnerability ids on the grid, from which entity types, and whether it then fills the facts those nodes lack. The read and the write have no limit of their own: a run reads every node of every listed type, a page at a time. If the grid ever returns a page that does not move the read forward, the read ends there and the run report says so (`GRID_WRITE_READ_STALLED`, `RATINGS_READ_STALLED`), so a part read is never shown as a whole one. Two costs grow with the grid and nothing caps them: the ids read are held in memory for the run (about 100 bytes an id), and every id the grid has ever held stays wanted and is refreshed on every run, even after its node is gone.
 - The facts are written as GRIFT updates through the run, so they are the run's results: the run's written count includes them, and a node that changed or was deleted between the read and the write is refused alone, named in the run report, and picked up by the next run.
 

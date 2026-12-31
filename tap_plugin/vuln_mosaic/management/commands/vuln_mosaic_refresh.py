@@ -12,14 +12,16 @@ from django.core.management.base import BaseCommand, CommandError
 
 from tap_plugin.vuln_mosaic.locking import LockBusy
 from tap_plugin.vuln_mosaic.refresh import run_refresh
-from tap_plugin.vuln_mosaic.settings import SettingsError
+from tap_plugin.vuln_mosaic.settings import NoRunPolicy, SettingsError
 
 from tap_plugins import PluginDataDirectoryError
 
 
 class Command(BaseCommand):
     help = (
-        "Refresh the local copies of every enabled vuln_mosaic source once and print each source's outcome. "
+        "Refresh the local copies of every vuln_mosaic source the last collector run had enabled, once, and print each "
+        "source's outcome. It has no run configuration of its own: it uses the policy that run wrote to the plugin data "
+        "directory, and refuses to run when no run has written one. "
         "Reads no grid: sources that work from the grid's vulnerability ids are named as not served; "
         "run the vuln_mosaic:refresh collector for those."
     )
@@ -38,6 +40,8 @@ class Command(BaseCommand):
             report = run_refresh(csaf_max_concurrent_requests=options["csaf"])
         except PluginDataDirectoryError as exc:
             raise CommandError(f"the plugin data directory is not available: {exc}") from None
+        except NoRunPolicy as exc:
+            raise CommandError(str(exc)) from None
         except SettingsError as exc:
             raise CommandError(f"settings invalid: {exc}") from None
         except LockBusy:
