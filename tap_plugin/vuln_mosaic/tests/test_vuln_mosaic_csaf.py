@@ -880,7 +880,8 @@ class TestAbsence:
             assert (out.counts["absent"], out.counts["unlisted_unconfirmed"]) == (0, 1)
             assert store.get(f"amazon/{CVE}").state == source.PUBLISHED
         enriched = _enrich(home, CsafGrid(statements=_csaf_current()))
-        assert enriched.vex_withdrawn == 0 and enriched.vex_current == 3
+        # Nothing withdrawn; the three statements are as the grid holds them, so none is sent again (VM-22).
+        assert (enriched.vex_withdrawn, enriched.vex_current, enriched.vex_unchanged) == (0, 0, 3)
 
     def test_an_empty_list_withdraws_nothing(self, home, clock) -> None:
         with _store(home) as store:

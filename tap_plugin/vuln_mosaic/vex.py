@@ -71,6 +71,10 @@ class Plan:
     skipped_dne: int = 0  # an Ubuntu tracker row for a package that does not exist in that release (DNE)
     ratings_current: int = 0
     ratings_withdrawn: int = 0
+    #: This producer's current statements and ratings of the source as the grid held them when the plan was made,
+    #: by source_key: what ``vex_delta`` compares the plan with, so an unchanged claim is not sent again (VM-22).
+    held_statements: dict[str, Mapping[str, Any]] = field(default_factory=dict)
+    held_ratings: dict[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 def _node(
