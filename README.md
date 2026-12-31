@@ -63,7 +63,7 @@ The tracker's own word (`deferred`, `ignored`, `postponed`, `no-dsa`, ...) is ke
 
 ## Configuring the refresh
 
-`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 3, and all three settings are required. Nothing defaults any of them:
+`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 4. The three settings below are required, and nothing defaults any of them. A fourth, `max_nodes_per_run`, is optional: leave it out and a run patches every vulnerability node it can, a batch at a time; set it and a run stops after patching that many and leaves the rest for the next run. Up to v0.14.5 this limit was `grid.enrich.max_nodes_per_run` in `settings.json` with a default of 2000; a `settings.json` that still names it is refused, so remove that line (and set `max_nodes_per_run` in the run configuration if you want a limit):
 
 ```json
 {

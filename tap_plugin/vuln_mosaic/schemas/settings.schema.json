@@ -283,12 +283,6 @@
             "enabled": {
               "description": "Whether the refresh writes to the grid. Default true.",
               "type": "boolean"
-            },
-            "max_nodes_per_run": {
-              "description": "At most this many nodes are patched in one run; the rest wait for the next. Default 2000.",
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 50000
             }
           }
         }

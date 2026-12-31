@@ -264,10 +264,10 @@ class TestWarnings:
         osv.refresh(_with(osv_ctx(home, clock, FakeOpener({ECO_LIST: (b"PyPI\n", {}), PYPI: (b"PK-not-a-zip", {})})), report))
         assert _warned(report, caplog, "OSV_ECOSYSTEM_FAILED")["message_data"]["ecosystem"] == "PyPI"
 
-    def _write(self, home, grid, settings=None):  # type: ignore[no-untyped-def]
+    def _write(self, home, grid, settings=None, limit=None):  # type: ignore[no-untyped-def]
         report, _ = _report()
         gridwrite.enrich_grid(
-            parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, facts=lambda *a, **k: SimpleNamespace(values={"title": "T"}, record_state=None, ratings=None),
+            parse_settings(settings or {}), home, max_nodes_per_run=limit, execute=grid.execute, batch=grid.batch, facts=lambda *a, **k: SimpleNamespace(values={"title": "T"}, record_state=None, ratings=None),
             overwrite_sources=(), precedence=("CNA",), progress=p.Progress(report),
         )
         return report
@@ -278,8 +278,8 @@ class TestWarnings:
         assert "entity_version_conflict" in _warned(report, caplog, "GRID_NODE_REFUSED")["message"]
 
     def test_stopped_early(self, home, caplog) -> None:
-        report = self._write(home, Grid([_row(i) for i in range(1, 4)]), {"grid": {"enrich": {"max_nodes_per_run": 1}}})
-        assert "max_nodes_per_run 1" in _warned(report, caplog, "GRID_WRITE_STOPPED_EARLY")["message"]
+        report = self._write(home, Grid([_row(i) for i in range(1, 4)]), limit=1)
+        assert "max_nodes_per_run is 1" in _warned(report, caplog, "GRID_WRITE_STOPPED_EARLY")["message"]
 
     def test_type_unreadable(self, home, caplog) -> None:
         class Broken(Grid):
