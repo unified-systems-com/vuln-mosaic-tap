@@ -36,6 +36,7 @@ from typing import Any
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
 from tap_plugin.vuln_mosaic import vex
 from tap_plugin.vuln_mosaic.progress import Progress
+from tap_plugin.vuln_mosaic.settings import run_grid
 
 UBUNTU, DEBIAN = "ubuntu-uct", "debian-tracker"
 ECOSYSTEM = "deb"
@@ -358,7 +359,7 @@ def plan_from_store(tracker: str, home: Any, settings: Any, execute: vex.Execute
     from tap_plugin.vuln_mosaic.collectors.refresh.gridread import read_grid_ids
 
     progress = progress or Progress()
-    held = read_grid_ids(replace(settings, grid=replace(settings.grid, vulnerability_types=(vex.VULNERABILITY_TYPE,))), execute)
+    held = read_grid_ids(replace(settings, grid=replace(run_grid(settings), vulnerability_types=(vex.VULNERABILITY_TYPE,))), execute)
     if held.problems and not held.ids:
         raise RuntimeError("could not read the held vulnerabilities: " + "; ".join(held.problems)[:300])
     cves = sorted({i for i in held.ids if i.startswith("CVE-")})

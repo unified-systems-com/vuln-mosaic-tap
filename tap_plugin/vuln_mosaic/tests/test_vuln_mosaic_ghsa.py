@@ -12,12 +12,11 @@ from tap_plugin.vuln_mosaic.advisories import extract_advisory
 from tap_plugin.vuln_mosaic.ids import id_from_advisory_path, validate_ghsa_id, validate_vuln_id
 from tap_plugin.vuln_mosaic.integrity import IntegrityError, check_ghsa_advisory
 from tap_plugin.vuln_mosaic.lookup import FOUND, NOT_FETCHED, WITHDRAWN, get_cve, get_ghsa
-from tap_plugin.vuln_mosaic.settings import parse_settings
 from tap_plugin.vuln_mosaic.sources import ghsa
 from tap_plugin.vuln_mosaic.store import RecordStore, fetch_record
 from tap_plugin.vuln_mosaic.wanted import ingest_spool, request_id, scan_wanted_files
 
-from .conftest import CORPUS, Upstream, make_context
+from .conftest import CORPUS, Upstream, make_context, run_settings
 
 TARBALL = "GHSA-rj44-3777-mh5x"  # unreviewed; CVSS v4 only
 TOCTOU = "GHSA-fmf4-pr35-46c2"  # unreviewed; CVSS v3.1 (6.3 on GitHub's API)
@@ -55,7 +54,7 @@ def adb(tmp_path: Path) -> Upstream:
 
 
 def run(home, adb, clock, settings=None):
-    ctx = make_context(home, None, clock, parse_settings(settings or ENABLED), ghsa_upstream=adb)
+    ctx = make_context(home, None, clock, run_settings(settings or ENABLED), ghsa_upstream=adb)
     with RecordStore.open_writer(home, "ghsa") as store:
         return ghsa.refresh(ctx, store)
 
@@ -247,7 +246,7 @@ def test_a_bad_advisory_is_quarantined_and_blocks_the_ref(home, adb, clock) -> N
 
 
 def test_default_install_does_not_fetch_ghsa() -> None:  # ghsa-7
-    assert parse_settings({}).sources["ghsa"].enabled is False
+    assert run_settings({}).sources["ghsa"].enabled is False
 
 
 # --- wanted ids, aliases, spool ----------------------------------------------------------------
@@ -329,7 +328,7 @@ def test_get_ghsa_enabled_source_queues_a_miss(home) -> None:  # ghsa-6
 
 def test_first_refresh_aligns_a_record_held_from_an_immediate_lookup(home, adb, clock) -> None:  # ghsa-2
     seed(adb)
-    ctx = make_context(home, None, clock, parse_settings(ENABLED), ghsa_upstream=adb)
+    ctx = make_context(home, None, clock, run_settings(ENABLED), ghsa_upstream=adb)
     git = ctx.git_factory(ghsa.repo_path(home), home, remote=ghsa.REMOTE)
     git.ensure_repo(blobless=True)
     with RecordStore.open_writer(home, "ghsa") as store:  # what an immediate lookup leaves: held, no applied ref
@@ -369,7 +368,7 @@ def test_full_refresh_runs_ghsa_before_cvelist_and_wants_the_alias(data_home, ad
     request_id(home, GITPYTHON)  # asked for by a read, not by a file
     report = refresh_mod.run_refresh(
         home,
-        settings=parse_settings(ENABLED),
+        settings=run_settings(ENABLED),
         now=clock,
         fetcher_factory=lambda hosts: __import__("tap_plugin.vuln_mosaic.fetch", fromlist=["Fetcher"]).Fetcher(
             hosts, FakeOpener({KEV_URL: (kev_body(), {}), EPSS_URL: (epss_body(), {})})),
@@ -406,7 +405,7 @@ def test_no_mirror_for_ghsa_is_refused_at_settings() -> None:  # the spec's "no 
     from tap_plugin.vuln_mosaic.settings import SettingsError
 
     with pytest.raises(SettingsError, match="mirror"):
-        parse_settings({"mirror": {"ghsa": "/tmp/x"}})
+        run_settings({"mirror": {"ghsa": "/tmp/x"}})
 
 
 def test_deleting_one_duplicate_path_keeps_the_other_copy(home, adb, clock) -> None:  # ghsa-2

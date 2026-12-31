@@ -14,12 +14,12 @@ from tap_plugin.vuln_mosaic.advisory_index import AdvisoryIndex
 from tap_plugin.vuln_mosaic.collectors.refresh import gridread, gridwrite
 from tap_plugin.vuln_mosaic.enrich import FIELDS, facts_for, plan_patch
 from tap_plugin.vuln_mosaic.lookup import FOUND, get_osv, run_cache
-from tap_plugin.vuln_mosaic.settings import parse_settings
 from tap_plugin.vuln_mosaic.sources import csaf_vex
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts
 from tap_plugin.vuln_mosaic.store import RecordStore
 from tap_plugin.vuln_mosaic.wanted import ingest_grid
 
+from .conftest import as_submit, run_settings
 from .test_vuln_mosaic_csaf import AMAZON, FEED
 from .test_vuln_mosaic_csaf import doc as csaf_doc
 from .test_vuln_mosaic_osv_mal import MAL, hold, mal_record
@@ -69,7 +69,7 @@ def go_record(aliases: list[str], **over) -> dict:
 
 def hold_csaf(home: Path, *cve_ids: str, raw: dict[str, bytes] | None = None) -> None:
     """Hold each CVE's sample CSAF document the way a refresh leaves it, with the feed's publisher recorded."""
-    feed = parse_settings(CSAF_ON).sources["csaf_vex"].feeds[0]
+    feed = run_settings(CSAF_ON).sources["csaf_vex"].feeds[0]
     with RecordStore.open_writer(home, csaf_vex.SOURCE) as store:
         store.set_meta(csaf_vex.namespace_key(feed), AMAZON.namespace)
         store.set_meta(csaf_vex.author_key(feed), AMAZON.name)
@@ -78,7 +78,7 @@ def hold_csaf(home: Path, *cve_ids: str, raw: dict[str, bytes] | None = None) ->
 
 
 def index(home: Path) -> AdvisoryIndex:
-    return AdvisoryIndex(home, parse_settings(CSAF_ON))
+    return AdvisoryIndex(home, run_settings(CSAF_ON))
 
 
 # --- ids ---------------------------------------------------------------------------------------
@@ -122,7 +122,7 @@ def test_anything_else_is_still_refused(value) -> None:
 @pytest.mark.spec("req-vuln-mosaic-alias-4")
 def test_the_new_ids_are_read_from_the_grid_and_join_no_wanted_table(home) -> None:
     rows = sorted([GO, ALAS, "CVE-2026-00001", "RHSA-2024:1234"])
-    read = gridread.read_grid_ids(parse_settings({}), lambda query, inputs: {"rows": [{"id": i} for i in rows if i > inputs["after"]]})
+    read = gridread.read_grid_ids(run_settings({}), lambda query, inputs: {"rows": [{"id": i} for i in rows if i > inputs["after"]]})
     assert read.ids == sorted([GO, ALAS, "CVE-2026-00001"])
     assert len(read.problems) == 1 and "not a CVE, GHSA, MAL, GO or ALAS id: 'RHSA-2024:1234'" in read.problems[0]
     for source, kind in (("cvelist", "cve"), ("ghsa", "ghsa")):
@@ -313,7 +313,7 @@ def test_an_advisory_id_nothing_held_names_is_unresolved(home) -> None:
     for advisories in (None, index(home)):  # the CSAF source off, or on with nothing held
         facts = facts_for(ALAS, home, precedence=ORDER, advisories=advisories)
         assert facts.values == {} and facts.unresolved
-    off = AdvisoryIndex(home, parse_settings({}))
+    off = AdvisoryIndex(home, run_settings({}))
     hold_csaf(home, "CVE-2024-6387")
     assert off.cves(ALAS) == (), "a source that is off is not read, whatever it still holds"
 
@@ -356,7 +356,7 @@ def _row(n: int, vuln_id: str, **over) -> dict:
 
 
 def write(grid, home, settings=None):
-    return gridwrite.enrich_grid(parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, precedence=ORDER, overwrite_sources=())
+    return gridwrite.enrich_grid(run_settings(settings or {}), home, execute=grid.execute, submit=as_submit(grid.batch), precedence=ORDER, overwrite_sources=())
 
 
 @pytest.mark.spec("req-vuln-mosaic-alias-1")
@@ -406,7 +406,7 @@ def test_unresolved_ids_are_counted_and_named_once_and_their_nodes_left_alone(ho
         warn=lambda site, code, message: report.append((code, message)), info=lambda *a, **k: None, set=lambda *a, **k: None,
         add=lambda *a, **k: None, begin=lambda *a, **k: None, end=lambda *a, **k: None, total=lambda *a, **k: None,
     )
-    out = gridwrite.enrich_grid(parse_settings(CSAF_ON), home, execute=grid.execute, batch=grid.batch, precedence=ORDER, overwrite_sources=(), progress=progress)
+    out = gridwrite.enrich_grid(run_settings(CSAF_ON), home, execute=grid.execute, submit=as_submit(grid.batch), precedence=ORDER, overwrite_sources=(), progress=progress)
     assert not grid.batches and (out.patched, out.failed, out.unresolved) == (0, 0, 24)
     warned = [message for code, message in report if code == "GRID_IDS_UNRESOLVED"]
     assert len(warned) == 1 and warned[0].startswith("grid write: 24 id(s) are in no dataset held")

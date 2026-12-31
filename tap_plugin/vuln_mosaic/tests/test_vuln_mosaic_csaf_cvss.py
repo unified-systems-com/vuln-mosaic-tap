@@ -18,9 +18,10 @@ import pytest
 from tap_plugin.vuln_mosaic import csaf_cvss, ratings, vex
 from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
 from tap_plugin.vuln_mosaic.enrich import FIELDS, facts_for, plan_patch
-from tap_plugin.vuln_mosaic.settings import parse_settings
 from tap_plugin.vuln_mosaic.sources import csaf_vex as source
 from tap_plugin.vuln_mosaic.store import RecordStore
+
+from .conftest import GRID_ON, as_submit, run_settings
 
 CORPUS = Path(__file__).parent / "corpus" / "csaf"
 CVE = "CVE-2099-0008"
@@ -46,7 +47,7 @@ def _feed(name: str = "example", host: str = "security.example.com") -> dict:
 
 
 def _settings(*feeds: dict, enabled: bool = True):  # type: ignore[no-untyped-def]
-    return parse_settings({"sources": {"csaf_vex": {"enabled": enabled, "feeds": list(feeds or (_feed(),))}}})
+    return run_settings({"sources": {"csaf_vex": {"enabled": enabled, "feeds": list(feeds or (_feed(),))}}})
 
 
 def _document(scores: list | None = None) -> bytes:
@@ -129,7 +130,7 @@ class Grid:
 
 def _enrich(home, grid, order, overwrite=()):  # type: ignore[no-untyped-def]
     return gridwrite.enrich_grid(
-        _settings(), home, execute=grid.execute, batch=grid.batch, overwrite_sources=overwrite, precedence=order
+        _settings(), home, execute=grid.execute, submit=as_submit(grid.batch), overwrite_sources=overwrite, precedence=order
     )
 
 
@@ -250,7 +251,7 @@ class TestRefused:
         progress = Progress()
         with pytest.raises(csaf_cvss.CsafSourceError, match="CSAF:https://other.example.com"):
             gridwrite.enrich_grid(
-                _settings(), home, execute=grid.execute, batch=grid.batch, overwrite_sources=(),
+                _settings(), home, execute=grid.execute, submit=as_submit(grid.batch), overwrite_sources=(),
                 precedence=("CSAF:https://other.example.com",), progress=progress,
             )  # fmt: skip
         assert grid.batches == [] and progress.done(GRID_ENRICH)
@@ -268,7 +269,7 @@ class TestRefused:
         from tap_cares.tests.fakes import fake_config
 
         monkeypatch.setattr(mod, "run_refresh", lambda **kw: pytest.fail("ran"))
-        settings = {"cvss_overwrite_sources": [CSAF], "cvss_source_precedence": ["CNA", CSAF], "csaf_vex_max_concurrent_requests": 1}
+        settings = {"cvss_overwrite_sources": [CSAF], "cvss_source_precedence": ["CNA", CSAF], "csaf_vex_max_concurrent_requests": 1, **GRID_ON}
         config = replace(fake_config(), settings=settings)
         ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
         with pytest.raises(mod.CvssSourceRefusedError, match="csaf_vex source is not enabled"):
@@ -281,7 +282,7 @@ class TestRefused:
 
         from tap_cares.tests.fakes import fake_config
 
-        settings = {"cvss_overwrite_sources": [CSAF], "cvss_source_precedence": ["CNA", CSAF], "csaf_vex_max_concurrent_requests": 1}
+        settings = {"cvss_overwrite_sources": [CSAF], "cvss_source_precedence": ["CNA", CSAF], "csaf_vex_max_concurrent_requests": 1, **GRID_ON}
         result = mod.VulnMosaicRefreshCollector.self_test(replace(fake_config(), settings=settings))
         failed = [c for c in result.checks if c.code == "CVSS_SOURCE_NOT_CONFIGURED"]
         assert failed and CSAF in failed[0].message
@@ -293,9 +294,9 @@ def test_the_schema_accepts_a_publisher_and_still_refuses_anything_else() -> Non
 
     from tap_cares.run_configuration import check_declaration, validation_errors
 
-    assert cls.CONFIG_SCHEMA_VERSION == 4  # raised since, for max_nodes_per_run (req-vuln-mosaic-enrich-22)
+    assert cls.CONFIG_SCHEMA_VERSION == 5  # raised since: max_nodes_per_run (-22), then the grid choices (-23)
     declaration = check_declaration(cls)
-    base = {"cvss_overwrite_sources": [], "csaf_vex_max_concurrent_requests": 1}
+    base = {"cvss_overwrite_sources": [], "csaf_vex_max_concurrent_requests": 1, **GRID_ON}
     assert not validation_errors(declaration, {**base, "cvss_source_precedence": list(DEFAULT_ORDER)})
     assert not validation_errors(declaration, {**base, "cvss_source_precedence": ["CNA", CSAF]})
     for bad in (["CSAF:"], ["CSAF: x"], [f"csaf:{NS}"], ["EXAMPLE"], ["cna"], [CSAF, CSAF], ["CNA\n"], [f"{CSAF}\n"], [" CNA"]):

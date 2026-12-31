@@ -18,7 +18,7 @@ from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.locking import writer_lock
 from tap_plugin.vuln_mosaic.outcome import EnrichResult, GridRead, RunContext, RunReport, SourceOutcome
 from tap_plugin.vuln_mosaic.progress import COMPLETE, FAILED, GRID_READ, PARTIAL, Progress, source_phase
-from tap_plugin.vuln_mosaic.settings import Settings, load_settings
+from tap_plugin.vuln_mosaic.settings import Settings, load_settings, run_grid
 from tap_plugin.vuln_mosaic.sources import (
     csaf_vex,
     cvelist,
@@ -165,7 +165,7 @@ def _read_grid(
     settings: Settings, reader: Callable[[Settings], GridRead] | None, report: RunReport, progress: Progress
 ) -> tuple[str, ...]:
     """Ask the grid which vulnerabilities it holds. Any failure is reported and the run carries on without."""
-    if not settings.grid.enabled or reader is None:
+    if reader is None or not run_grid(settings).enabled:  # no reader: a caller that does no grid work (the command)
         return ()
     progress.begin(GRID_READ, "Reading the vulnerability ids the grid holds.")
     try:
@@ -193,7 +193,7 @@ def _enrich_grid(
     progress: Progress,
 ) -> None:
     """Write what the datasets now hold back to the grid. Runs last, so it sees this run's fetches; a failure is only reported."""
-    if not (settings.grid.enabled and settings.grid.enrich) or writer is None:
+    if writer is None or not (run_grid(settings).enabled and run_grid(settings).enrich):
         return
     try:
         report.enrich = writer(settings, root)

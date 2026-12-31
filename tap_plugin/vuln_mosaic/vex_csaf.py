@@ -22,6 +22,7 @@ from tap_plugin.vuln_mosaic import ratings as rating_nodes
 from tap_plugin.vuln_mosaic import vex
 from tap_plugin.vuln_mosaic.csaf import ECOSYSTEM, CsafRecord, Statement
 from tap_plugin.vuln_mosaic.progress import Progress
+from tap_plugin.vuln_mosaic.settings import run_grid
 
 STATEMENT_PREFIX = '["csaf",'
 RATING_PREFIX = "csaf:"
@@ -260,7 +261,7 @@ def plan_from_store(
         finally:
             reader.close()
     held = read_grid_ids(
-        replace(settings, grid=replace(settings.grid, vulnerability_types=(vex.VULNERABILITY_TYPE,))), execute
+        replace(settings, grid=replace(run_grid(settings), vulnerability_types=(vex.VULNERABILITY_TYPE,))), execute
     )
     if held.problems and not held.ids:
         raise RuntimeError("could not read the held vulnerabilities: " + "; ".join(held.problems)[:300])

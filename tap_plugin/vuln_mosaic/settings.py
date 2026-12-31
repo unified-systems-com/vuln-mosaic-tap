@@ -63,23 +63,35 @@ class SourceSettings:
     releases: tuple[str, ...] = ()
 
 
-DEFAULT_GRID_TYPES = ("compliance_core__compliance_vulnerability",)
-
-
-
 @dataclass(frozen=True)
 class GridSettings:
-    enabled: bool = True
-    vulnerability_types: tuple[str, ...] = DEFAULT_GRID_TYPES
-    enrich: bool = True
+    """What one refresh run does with the grid. Every field is the run configuration's (req-vuln-mosaic-enrich-23):
+    none has a default, and the settings file holds none of them."""
+
+    enabled: bool
+    vulnerability_types: tuple[str, ...]
+    enrich: bool
 
 
 @dataclass(frozen=True)
 class Settings:
     sources: Mapping[str, SourceSettings]
-    grid: GridSettings = field(default_factory=GridSettings)
+    #: The run configuration's grid choices, set by the collector for its run. ``None`` on settings read from the
+    #: file alone: such a caller (the management command, a lookup, a panel) does no grid work.
+    grid: GridSettings | None = None
     immediate_fetch: bool = False
     mirror: Mapping[str, Path] = field(default_factory=lambda: MappingProxyType({}))
+
+
+def run_grid(settings: Settings) -> GridSettings:
+    """The grid choices of the run these settings belong to. Raises when there are none: grid work was asked of
+    settings read from the file alone, which state no grid choice, and nothing here assumes one."""
+    if settings.grid is None:
+        raise SettingsError(
+            "no grid choices: the grid read and write are a refresh run configuration's (grid_enabled, "
+            "grid_vulnerability_types, grid_enrich_enabled), and these settings come from no run"
+        )
+    return settings.grid
 
 
 def load_schema(name: str) -> dict[str, Any]:
@@ -99,15 +111,14 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
             "settings invalid at sources.alas: the alas source was removed; Amazon Linux's claims come from the "
             "csaf_vex source and its amazon_linux feed (req-vuln-mosaic-csaf-vex-9). Remove sources.alas."
         )
-    given_grid = data.get("grid")
-    given_enrich = given_grid.get("enrich") if isinstance(given_grid, Mapping) else None
-    if isinstance(given_enrich, Mapping) and "max_nodes_per_run" in given_enrich:
-        # Named, not just refused by the schema, and never ignored: a limit an operator set by hand must not quietly
-        # become "no limit" (req-vuln-mosaic-enrich-22; explicit over silent, Q85c).
+    if "grid" in data:
+        # Named, not just refused by the schema, and never ignored: a grid read or write an operator turned off by
+        # hand must not quietly come back on (req-vuln-mosaic-enrich-23; explicit over silent, Q85c).
         raise SettingsError(
-            "settings invalid at grid.enrich.max_nodes_per_run: the limit moved to the refresh run configuration "
-            "(req-vuln-mosaic-enrich-22). Remove grid.enrich.max_nodes_per_run from settings.json; to keep a limit, "
-            "set max_nodes_per_run in the run configuration. A run configuration without it patches every node."
+            "settings invalid at grid: the grid settings moved to the refresh run configuration "
+            "(req-vuln-mosaic-enrich-23). Remove grid from settings.json and state grid_enabled, "
+            "grid_vulnerability_types and grid_enrich_enabled in the run configuration, which requires all three; "
+            "max_nodes_per_run, if it was set here, is the run configuration's optional field of the same name."
         )
     try:
         jsonschema.validate(dict(data), load_schema("settings.schema.json"))
@@ -128,15 +139,8 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
     _check_csaf(sources)
     _check_trackers(sources)
     mirror = {name: Path(path) for name, path in (data.get("mirror") or {}).items()}
-    given_grid = data.get("grid") or {}
-    grid = GridSettings(
-        enabled=given_grid.get("enabled", True),
-        vulnerability_types=tuple(given_grid.get("vulnerability_types", DEFAULT_GRID_TYPES)),
-        enrich=(given_grid.get("enrich") or {}).get("enabled", True),
-    )
     return Settings(
         sources=MappingProxyType(sources),
-        grid=grid,
         immediate_fetch=bool(data.get("immediate_fetch", False)),
         mirror=MappingProxyType(mirror),
     )

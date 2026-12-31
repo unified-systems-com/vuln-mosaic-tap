@@ -14,11 +14,10 @@ import pytest
 from tap_plugin.vuln_mosaic import files
 from tap_plugin.vuln_mosaic.integrity import IntegrityError
 from tap_plugin.vuln_mosaic.mirror import MirrorError, load_artifact
-from tap_plugin.vuln_mosaic.settings import parse_settings
 from tap_plugin.vuln_mosaic.sources import epss, kev, nvd, osv
 from tap_plugin.vuln_mosaic.store import RecordStore
 
-from .conftest import FakeOpener, fetcher_for, make_context
+from .conftest import FakeOpener, fetcher_for, make_context, run_settings
 
 
 @pytest.fixture
@@ -104,7 +103,7 @@ def osv_zip(n: int = 3) -> bytes:
 
 
 def osv_ctx(home, clock, opener, ecosystems=("PyPI",)):
-    settings = parse_settings({"sources": {"osv": {"enabled": True, "ecosystems": list(ecosystems)}}})
+    settings = run_settings({"sources": {"osv": {"enabled": True, "ecosystems": list(ecosystems)}}})
     return make_context(home, None, clock, settings, fetcher_for(opener))
 
 
@@ -113,7 +112,7 @@ PYPI = f"{osv.BASE}/PyPI/all.zip"
 
 
 def test_osv_opt_in_only(home, clock) -> None:  # osv-1
-    out = osv.refresh(make_context(home, None, clock, parse_settings({"sources": {"osv": {"enabled": True}}}), fetcher_for(FakeOpener({}))))
+    out = osv.refresh(make_context(home, None, clock, run_settings({"sources": {"osv": {"enabled": True}}}), fetcher_for(FakeOpener({}))))
     assert out.skipped and not (home / "files").exists()
 
 
@@ -156,7 +155,7 @@ NOW = datetime(2026, 10, 19, 12, tzinfo=UTC)
 def test_mirror_imports_without_network_and_ages_from_build(home, clock, tmp_path) -> None:  # mirror-1, staleness-3
     mirror = tmp_path / "mirror"
     write_mirror(mirror, "kev.json", kev_body(), "kev", built="2026-10-14T00:00:00Z")
-    settings = parse_settings({"mirror": {"kev": str(mirror)}})
+    settings = run_settings({"mirror": {"kev": str(mirror)}})
     ctx = make_context(home, None, clock, settings)  # no fetcher: any HTTP attempt would assert
     out = kev.refresh(ctx)
     assert out.facts.checked_at == "2026-10-14T00:00:00Z"
@@ -212,7 +211,7 @@ def test_cvelist_from_a_git_bundle_mirror(home, upstream, clock, tmp_path) -> No
     body = (bundle_dir / "cvelist.bundle").read_bytes()
     write_mirror(bundle_dir, "cvelist.bundle", body, "cvelist", built="2026-10-18T00:00:00Z")
     want(home, PUBLISHED_SSVC)
-    settings = parse_settings({"mirror": {"cvelist": str(bundle_dir)}})
+    settings = run_settings({"mirror": {"cvelist": str(bundle_dir)}})
     ctx = make_context(home, None, clock, settings)
     with RecordStore.open_writer(home, "cvelist") as store:
         out = cvelist.refresh(ctx, store)
@@ -230,7 +229,7 @@ def test_nvd_by_id_paginates_and_rate_limits(home, clock) -> None:  # nvd-2, nvd
     opener = FakeOpener({url_id: (json.dumps({"vulnerabilities": [NVD_ITEM], "totalResults": 1, "resultsPerPage": 1}).encode(), {})})
     (home / "wanted").mkdir(parents=True)
     (home / "wanted" / "t.json").write_text(json.dumps({"ids": ["CVE-2021-44228"]}))
-    settings = parse_settings({"sources": {"nvd": {"enabled": True}}})
+    settings = run_settings({"sources": {"nvd": {"enabled": True}}})
     ctx = make_context(home, None, clock, settings, fetcher_for(opener))
     sleeps: list[float] = []
     with RecordStore.open_writer(home, "nvd") as store:
@@ -256,7 +255,7 @@ def test_nvd_backs_off_on_429(home, clock) -> None:  # nvd-3
     opener = Flaky({url_id: (json.dumps({"vulnerabilities": [NVD_ITEM], "totalResults": 1}).encode(), {})})
     (home / "wanted").mkdir(parents=True)
     (home / "wanted" / "t.json").write_text(json.dumps({"ids": ["CVE-2021-44228"]}))
-    ctx = make_context(home, None, clock, parse_settings({"sources": {"nvd": {"enabled": True}}}), fetcher_for(opener))
+    ctx = make_context(home, None, clock, run_settings({"sources": {"nvd": {"enabled": True}}}), fetcher_for(opener))
     slept: list[float] = []
     with RecordStore.open_writer(home, "nvd") as store:
         out = nvd.refresh(ctx, store, sleep=slept.append)
@@ -271,7 +270,7 @@ def test_nvd_quarantines_a_foreign_id(home, clock) -> None:
     opener = FakeOpener({url_id: (json.dumps({"vulnerabilities": [wrong], "totalResults": 1}).encode(), {})})
     (home / "wanted").mkdir(parents=True)
     (home / "wanted" / "t.json").write_text(json.dumps({"ids": ["CVE-2021-44228"]}))
-    ctx = make_context(home, None, clock, parse_settings({"sources": {"nvd": {"enabled": True}}}), fetcher_for(opener))
+    ctx = make_context(home, None, clock, run_settings({"sources": {"nvd": {"enabled": True}}}), fetcher_for(opener))
     with RecordStore.open_writer(home, "nvd") as store:
         out = nvd.refresh(ctx, store, sleep=lambda s: None)
         assert store.count() == 0
@@ -286,7 +285,7 @@ def test_nvd_quarantine_does_not_advance_cursor_or_facts(home, clock) -> None:
     opener = FakeOpener({url_id: (json.dumps({"vulnerabilities": [wrong], "totalResults": 1}).encode(), {})})
     (home / "wanted").mkdir(parents=True)
     (home / "wanted" / "t.json").write_text(json.dumps({"ids": ["CVE-2021-44228"]}))
-    ctx = make_context(home, None, clock, parse_settings({"sources": {"nvd": {"enabled": True}}}), fetcher_for(opener))
+    ctx = make_context(home, None, clock, run_settings({"sources": {"nvd": {"enabled": True}}}), fetcher_for(opener))
     with RecordStore.open_writer(home, "nvd") as store:
         nvd.refresh(ctx, store, sleep=lambda s: None)
         assert store.get_meta("last_mod_end") is None and store.facts().checked_at is None

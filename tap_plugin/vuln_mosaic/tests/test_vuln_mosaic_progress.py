@@ -22,14 +22,13 @@ from tap_plugin.vuln_mosaic import progress as p
 from tap_plugin.vuln_mosaic import refresh as refresh_mod
 from tap_plugin.vuln_mosaic.collectors.refresh import collector, gridwrite
 from tap_plugin.vuln_mosaic.outcome import RunContext
-from tap_plugin.vuln_mosaic.settings import parse_settings
 from tap_plugin.vuln_mosaic.sources import csaf_vex as source
 from tap_plugin.vuln_mosaic.sources import nvd, osv
 from tap_plugin.vuln_mosaic.store import RecordStore
 
 from tap_cares.run_report import RunReport, Scope
 
-from .conftest import PUBLISHED_SSVC, FakeOpener, corpus, fetcher_for, make_context
+from .conftest import PUBLISHED_SSVC, FakeOpener, as_submit, corpus, fetcher_for, make_context, run_settings
 from .test_vuln_mosaic_csaf import (
     CVE,
     DOC_URL,
@@ -82,7 +81,7 @@ def _warned(report: RunReport, caplog: pytest.LogCaptureFixture, code: str) -> d
 def test_each_phase_is_a_declared_scope_finished_as_it_ends(home, upstream, clock) -> None:
     seed(upstream)
     want(home, PUBLISHED_SSVC)
-    settings = parse_settings({"grid": {"enabled": False}})
+    settings = run_settings({"grid": {"enabled": False}})
     scopes = collector._declared_scopes(settings)
     assert list(scopes) == ["source:cvelist", "source:kev", "source:epss"]
     report, snapshots = _report()
@@ -111,7 +110,7 @@ def test_each_phase_is_a_declared_scope_finished_as_it_ends(home, upstream, cloc
 
 @pytest.mark.spec("req-vuln-mosaic-refresh-progress-1")
 def test_the_collector_declares_a_scope_per_phase_in_run_order() -> None:
-    settings = parse_settings({})
+    settings = run_settings({})
     assert list(collector._declared_scopes(settings)) == [
         "grid:read_ids", "source:cvelist", "source:kev", "source:epss", "grid:enrich", "grid:retire_alas", "grid:statements",
     ]
@@ -212,7 +211,7 @@ class TestWarnings:
         (home / "wanted").mkdir(parents=True, exist_ok=True)
         (home / "wanted" / "t.json").write_text(json.dumps({"ids": ["CVE-2021-44228"]}))
         report, _ = _report()
-        ctx = _with(make_context(home, None, clock, parse_settings({"sources": {"nvd": {"enabled": True}}}), fetcher_for(opener)), report)
+        ctx = _with(make_context(home, None, clock, run_settings({"sources": {"nvd": {"enabled": True}}}), fetcher_for(opener)), report)
         with RecordStore.open_writer(home, "nvd") as store:
             nvd.refresh(ctx, store, sleep=lambda s: None)
         return report
@@ -268,7 +267,7 @@ class TestWarnings:
     def _write(self, home, grid, settings=None, limit=None):  # type: ignore[no-untyped-def]
         report, _ = _report()
         gridwrite.enrich_grid(
-            parse_settings(settings or {}), home, max_nodes_per_run=limit, execute=grid.execute, batch=grid.batch, facts=lambda *a, **k: SimpleNamespace(values={"title": "T"}, record_state=None, ratings=None),
+            run_settings(settings or {}), home, max_nodes_per_run=limit, execute=grid.execute, submit=as_submit(grid.batch), facts=lambda *a, **k: SimpleNamespace(values={"title": "T"}, record_state=None, ratings=None),
             overwrite_sources=(), precedence=("CNA",), progress=p.Progress(report),
         )
         return report
@@ -303,7 +302,7 @@ class TestWarnings:
         monkeypatch.setattr(vex_csaf, "plan_from_store", lambda *a: (_ for _ in ()).throw(RuntimeError("no store")))
         report, _ = _report()
         grid = Grid([])
-        gridwrite.enrich_grid(_settings(), home, execute=grid.execute, batch=grid.batch, overwrite_sources=(), precedence=("CNA",), progress=p.Progress(report))
+        gridwrite.enrich_grid(_settings(), home, execute=grid.execute, submit=as_submit(grid.batch), overwrite_sources=(), precedence=("CNA",), progress=p.Progress(report))
         assert "no store" in _warned(report, caplog, "CSAF_PLAN_SKIPPED")["message"]
 
     def test_ratings_withdrawal_skipped(self, home, caplog, monkeypatch) -> None:
@@ -313,7 +312,7 @@ class TestWarnings:
         report, _ = _report()
         grid = Grid([_row(1, vuln_id="CVE-2021-44228")])
         gridwrite.enrich_grid(
-            parse_settings({}), home, execute=grid.execute, batch=grid.batch,
+            run_settings({}), home, execute=grid.execute, submit=as_submit(grid.batch),
             facts=lambda *a, **k: SimpleNamespace(values={}, record_state=FOUND, ratings=()),
             overwrite_sources=(), precedence=("CNA",), progress=p.Progress(report),
         )
@@ -409,3 +408,29 @@ def test_a_body_that_fails_mid_read_is_counted_failed() -> None:
     with pytest.raises(FetchError):  # a transport failure mid-body is a FetchError since vuln-mosaic-tap#106
         fetcher.get_bytes("https://example.com/x", max_bytes=10)
     assert fetcher.progress.counts["probe.http.failed"] == 1 and fetcher.progress.counts["probe.http.requests"] == 1
+
+
+def test_a_body_over_the_cap_or_shorter_than_declared_is_counted_as_a_failed_request(tmp_path) -> None:  # vuln-mosaic-tap#91
+    """Both refusals come after the body is read; each is still one failed request in the source's counts."""
+
+    from tap_plugin.vuln_mosaic.fetch import Fetcher, FetchError
+
+    def fetcher_for_body(body: bytes, headers: dict[str, str]) -> Fetcher:
+        fetcher = Fetcher(frozenset({"example.com"}), FakeOpener({"https://example.com/x": (body, headers)}))
+        report, _ = _report()
+        fetcher.progress, fetcher.label = p.Progress(report), "probe"
+        return fetcher
+
+    over = fetcher_for_body(b"x" * 11, {})
+    with pytest.raises(FetchError, match="body larger than 10 bytes"):
+        over.get_bytes("https://example.com/x", max_bytes=10)
+    assert (over.progress.counts["probe.http.requests"], over.progress.counts["probe.http.failed"]) == (1, 1)
+
+    short = fetcher_for_body(b"x" * 5, {"Content-Length": "9"})
+    with pytest.raises(FetchError, match=r"truncated \(5 of 9 bytes\)"):
+        short.download("https://example.com/x", tmp_path / "out", max_bytes=10)
+    assert (short.progress.counts["probe.http.requests"], short.progress.counts["probe.http.failed"]) == (1, 1)
+
+    whole = fetcher_for_body(b"x" * 5, {"Content-Length": "5"})
+    assert whole.download("https://example.com/x", tmp_path / "whole", max_bytes=10).size == 5
+    assert whole.progress.counts["probe.http.requests"] == 1 and "probe.http.failed" not in whole.progress.counts

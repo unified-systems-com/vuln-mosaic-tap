@@ -10,12 +10,11 @@ import pytest
 
 from tap_plugin.vuln_mosaic.gitops import Git, GitError
 from tap_plugin.vuln_mosaic.ids import record_path
-from tap_plugin.vuln_mosaic.settings import parse_settings
 from tap_plugin.vuln_mosaic.sources import cvelist
 from tap_plugin.vuln_mosaic.store import RecordStore, fetch_record
 from tap_plugin.vuln_mosaic.wanted import request_id
 
-from .conftest import CNA_ONLY, NO_ADP_NO_CPE, PUBLISHED_SSVC, REJECTED, Upstream, corpus, make_context
+from .conftest import CNA_ONLY, NO_ADP_NO_CPE, PUBLISHED_SSVC, REJECTED, Upstream, corpus, make_context, run_settings
 
 
 def seed(upstream: Upstream) -> str:
@@ -33,7 +32,7 @@ def want(home: Path, *ids: str) -> None:
 
 
 def run(home: Path, upstream: Upstream, clock, settings=None):
-    ctx = make_context(home, upstream, clock, parse_settings(settings or {}))
+    ctx = make_context(home, upstream, clock, run_settings(settings or {}))
     with RecordStore.open_writer(home, "cvelist") as store:
         return cvelist.refresh(ctx, store)
 

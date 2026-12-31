@@ -17,8 +17,9 @@ from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
 from tap_plugin.vuln_mosaic.enrich import FIELDS, facts_for, plan_patch, precedence_conflicts
 from tap_plugin.vuln_mosaic.lookup import FOUND
 from tap_plugin.vuln_mosaic.records import CnaRating, extract_record
-from tap_plugin.vuln_mosaic.settings import parse_settings
 from tap_plugin.vuln_mosaic.store import RecordStore
+
+from .conftest import GRID_ON, as_submit, run_settings
 
 CVE = "CVE-2099-0004"
 ORG = "00000000-0000-4000-8000-000000000004"
@@ -153,7 +154,7 @@ class TestPrecedenceAgreesWithOverwrite:
         from tap_cares.tests.fakes import fake_config
 
         monkeypatch.setattr(mod, "run_refresh", lambda **kw: pytest.fail("ran"))
-        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA", "CISA-ADP"], "csaf_vex_max_concurrent_requests": 1})
+        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA", "CISA-ADP"], "csaf_vex_max_concurrent_requests": 1, **GRID_ON})
         ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
         with pytest.raises(mod.PrecedenceRefusedError, match="CNA is ranked over CISA-ADP, but CISA-ADP is not in cvss_overwrite_sources"):
             mod.VulnMosaicRefreshCollector(config).run(ctx)
@@ -165,7 +166,7 @@ class TestPrecedenceAgreesWithOverwrite:
 
         from tap_cares.tests.fakes import fake_config
 
-        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["NVD", "CNA"], "csaf_vex_max_concurrent_requests": 1})
+        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["NVD", "CNA"], "csaf_vex_max_concurrent_requests": 1, **GRID_ON})
         result = mod.VulnMosaicRefreshCollector.self_test(config)
         failed = [c for c in result.checks if c.code == "PRECEDENCE_DISAGREES_WITH_OVERWRITE"]
         assert failed and "NVD is ranked over CNA" in failed[0].message
@@ -196,7 +197,7 @@ class Grid:
 
     def execute(self, query, inputs):
         if ratings.RATING_TYPE in query:
-            return {"rows": [r for r in sorted(self.held, key=lambda r: r["source_key"]) if r["source_key"] > inputs["after"]]}
+            return {"rows": [r for r in sorted(self.held, key=lambda r: r["source_key"]) if r["source_key"] > inputs["after"]][: gridwrite.PAGE]}
         return {"rows": [n for n in sorted(self.nodes, key=lambda r: r["vuln_id"]) if n["vuln_id"] > inputs["after"]]}
 
     def batch(self, ops, **kw):
@@ -222,7 +223,7 @@ def _facts_with(by_id: dict):
 
 def _write(grid, facts, settings=None):
     return gridwrite.enrich_grid(
-        parse_settings(settings or {}), None, execute=grid.execute, batch=grid.batch, facts=facts,
+        run_settings(settings or {}), None, execute=grid.execute, submit=as_submit(grid.batch), facts=facts,
         overwrite_sources=(), precedence=("CNA",),
     )  # fmt: skip
 
@@ -290,17 +291,16 @@ class TestWithdrawal:
         out = _write(Grid([_node(CVE), _node(other)], held=held), _facts_with({CVE: (FOUND, ())}))  # other: never read
         assert out.grift_nodes == []
 
-    @pytest.mark.spec("req-vuln-mosaic-enrich-22")
-    def test_the_held_ratings_read_bound_is_warned_not_silent(self, monkeypatch) -> None:
-        keys = [f"cna:{ORG}:{CVE}#{POLICY}", f"cna:{ORG}:{CVE}#other"]
-        monkeypatch.setattr(gridwrite, "PAGE", 1)
-        monkeypatch.setattr(gridwrite, "MAX_ROWS", 2)  # exactly the ratings held: whether more exist is not known
+    @pytest.mark.spec("req-vuln-mosaic-enrich-25")
+    def test_the_held_ratings_are_read_a_page_at_a_time_with_no_bound(self, monkeypatch) -> None:
+        keys = [f"cna:{ORG}:{CVE}#{n}" for n in range(5)]
+        monkeypatch.setattr(gridwrite, "PAGE", 2)
+        assert not hasattr(gridwrite, "MAX_ROWS")
+        grid = Grid([_node(CVE)], held=[_held(k) for k in keys])
+        pages = list(gridwrite.held_cna_ratings(grid.execute))
+        assert [sorted(page) for page in pages] == [keys[:2], keys[2:4], keys[4:]], "a page in memory at a time"
         out = _write(Grid([_node(CVE)], held=[_held(k) for k in keys]), _facts_with({CVE: (FOUND, ())}))
-        assert out.ratings_withdrawn == 2, "the ratings that were read are still withdrawn"
-        assert any("ratings after" in p and "may not have been read" in p for p in out.problems), out.problems
-        monkeypatch.setattr(gridwrite, "MAX_ROWS", 100)
-        quiet = _write(Grid([_node(CVE)], held=[_held(k) for k in keys]), _facts_with({CVE: (FOUND, ())}))
-        assert quiet.ratings_withdrawn == 2 and not any("may not have been read" in p for p in quiet.problems)
+        assert out.ratings_withdrawn == 5 and not out.problems, "every held rating is read, and withdrawn"
 
     def test_an_unreadable_held_list_withdraws_nothing(self) -> None:
         grid = Grid([_node(CVE)])
@@ -311,7 +311,7 @@ class TestWithdrawal:
             return grid.execute(query, inputs)
 
         out = gridwrite.enrich_grid(
-            parse_settings({}), None, execute=execute, batch=grid.batch, facts=_facts_with({CVE: (FOUND, ())}),
+            run_settings({}), None, execute=execute, submit=as_submit(grid.batch), facts=_facts_with({CVE: (FOUND, ())}),
             overwrite_sources=(), precedence=("CNA",),
         )  # fmt: skip
         assert out.grift_nodes == [] and any("none was withdrawn" in p for p in out.problems)
@@ -344,7 +344,7 @@ class TestTheCollectorSubmitsOnce:
 
         report = RunReport(enrich=enrich)
         monkeypatch.setattr(mod, "run_refresh", lambda **kw: replay(report, kw))
-        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1})
+        config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1, **GRID_ON})
         ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
         submitted: list = []
         monkeypatch.setattr(ctx, "submit_grift", lambda doc, **kw: submitted.append((doc, kw)) or SimpleNamespace(errors=list(errors)))

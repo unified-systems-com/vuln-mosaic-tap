@@ -18,4 +18,4 @@ jobs:
   capture:
     permissions:
       contents: read
-    uses: unified-systems-com/unified-ai-review/.github/workflows/capture.yml@b7acd6c842a54c853e40fc82088d507e2570bd4b # main 2026-08-23 — context full-PR-detail + open-state filter + quota fail-fast + self-shims
+    uses: unified-systems-com/unified-ai-review/.github/workflows/capture.yml@8769494620be077e12b1fa9952bfdf5f9631fc6f # main 2026-12-04 — verdict.json records the vendor's token usage (#40); replay-only changes otherwise (#32-#38, #42); review.yml and capture.yml unchanged since cf76e4c

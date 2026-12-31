@@ -32,7 +32,6 @@ class EnrichResult:
     stopped_early: bool = False  # the per-run bound was reached; the rest wait for the next run
     raised: bool = False  # the write phase itself failed, as opposed to single nodes being refused
     failed: int = 0
-    lists_deferred: int = 0  # nodes whose list-valued facts (cwes, aliases) the grid's patch could not take
     unresolved: int = 0  # nodes keyed by a GO or ALAS id that no held dataset resolves (req-vuln-mosaic-alias-5)
     fields: int = 0
     problems: list[str] = field(default_factory=list)

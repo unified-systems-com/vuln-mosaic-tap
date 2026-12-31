@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 from types import SimpleNamespace
 
@@ -15,7 +16,7 @@ from tap_plugin.vuln_mosaic.outcome import EnrichResult
 from tap_plugin.vuln_mosaic.settings import SettingsError, parse_settings
 from tap_plugin.vuln_mosaic.store import RecordStore
 
-from .conftest import LOG4SHELL, FakeOpener, fetcher_for
+from .conftest import GRID_ON, LOG4SHELL, FakeOpener, as_submit, fetcher_for, run_settings
 from .test_vuln_mosaic_panel import seed
 
 #: The order the code applied before cvss_source_precedence was configurable (req-vuln-mosaic-enrich-13).
@@ -277,8 +278,8 @@ def _row(n: int, vuln_id: str | None = None, **over) -> dict:
 class Grid:
     """A stand-in for the grid's read and write paths."""
 
-    def __init__(self, rows, fail_eids=(), list_bug=False):
-        self.rows, self.fail, self.list_bug, self.batches = rows, set(fail_eids), list_bug, []
+    def __init__(self, rows, fail_eids=()):
+        self.rows, self.fail, self.batches = rows, set(fail_eids), []
 
     def execute(self, query, inputs):
         window = [r for r in sorted(self.rows, key=lambda r: r["vuln_id"]) if r["vuln_id"] > inputs["after"]]
@@ -286,9 +287,8 @@ class Grid:
 
     def batch(self, ops, **kw):
         self.batches.append((ops, kw))
-        bad = [i for i, op in enumerate(ops) if op.target in self.fail or (self.list_bug and "cwes" in op.payload)]
-        why = ["'list' object has no attribute 'items'" if self.list_bug and "cwes" in ops[i].payload else "entity_version_conflict" for i in range(len(ops))]
-        results = [SimpleNamespace(success=i not in bad, errors=[SimpleNamespace(message=why[i])] if i in bad else []) for i in range(len(ops))]
+        bad = [i for i, op in enumerate(ops) if op.target in self.fail]
+        results = [SimpleNamespace(success=i not in bad, errors=[SimpleNamespace(message="entity_version_conflict")] if i in bad else []) for i in range(len(ops))]
         return SimpleNamespace(success=not bad, results=results, errors=[])
 
 
@@ -298,42 +298,57 @@ def _facts(_id, _home, **_):
 
 def run_write(grid, home, settings=None, facts=_facts, overwrite=(), limit=None):
     return gridwrite.enrich_grid(
-        parse_settings(settings or {}), home, execute=grid.execute, batch=grid.batch, facts=facts, overwrite_sources=overwrite,
+        run_settings(settings or {}), home, execute=grid.execute, submit=as_submit(grid.batch), facts=facts, overwrite_sources=overwrite,
         precedence=LEGACY_ORDER, max_nodes_per_run=limit,
     )
 
 
+@pytest.mark.spec("req-vuln-mosaic-enrich-24")
 def test_only_nodes_with_something_to_add_are_patched_with_their_version(home) -> None:  # enrich-5
-    from tap_grid.caller_context import get_caller_context, set_caller_context
-
     grid = Grid([_row(1), _row(2, ver=7, title="kept", cwes=[])])
-    prior = get_caller_context()
-    set_caller_context(None)  # no run batch open: the write mints its own, which must carry a label
-    try:
-        out = run_write(grid, home)
-    finally:
-        set_caller_context(prior)
+    out = run_write(grid, home)
     ops = [op for batch, _ in grid.batches for op in batch]
-    assert len(ops) == 1 and ops[0].verb == "patch_node", "a patch, never a create; a node with nothing to add is not touched"
+    assert len(ops) == 1, "an update of the one node; a node with nothing to add is not touched"
     assert ops[0].target == "eid-1" and ops[0].entity_expected_version == 1
-    assert ops[0].payload == {"cwes": ["CWE-506"], "title": "T"}
+    assert ops[0].entity_type == "compliance_core__compliance_vulnerability"
+    assert ops[0].payload == {"cwes": ["CWE-506"], "title": "T"}, "only the fields being written, lists whole"
     assert (out.patched, out.unchanged, out.failed, out.fields) == (1, 1, 0, 2)
-    assert grid.batches[0][1]["batch_name"] == "vuln_mosaic enrichment" and grid.batches[0][1]["batch_description"]
 
 
-def test_a_write_that_joins_a_run_batch_passes_no_label(home) -> None:  # enrich-5, tap req-grid-service-batch-caller-name-4
-    """Under tap_cares the write joins the run's ambient batch, whose name core refuses to change: no label is sent."""
-    from tap_grid.caller_context import CallerContext, get_caller_context, set_caller_context
+@pytest.mark.spec("req-vuln-mosaic-enrich-24")
+def test_the_patches_are_one_grift_updates_document_that_never_creates(home) -> None:
+    """The document itself: one labelled batch, an `updates` section whose knobs are stated, no node or edge beside it."""
+    documents: list[dict] = []
+    out = gridwrite.enrich_grid(
+        run_settings({}), home, execute=Grid([_row(1), _row(2)]).execute, facts=_facts, overwrite_sources=(), precedence=LEGACY_ORDER,
+        submit=lambda document: documents.append(document) or SimpleNamespace(errors=[], warnings=[]),
+    )
+    (document,) = documents
+    (batch,) = document["batches"]
+    assert batch["nodes"] == [] and batch["edges"] == [] and "deletes" not in batch and "purges" not in batch
+    assert batch["batch_entity"]["name"] == batch["batch_node"]["name"] == "vuln_mosaic enrichment"
+    assert batch["batch_node"]["source"] == "tap_plugin.vuln_mosaic" and batch["batch_node"]["description"]
+    updates = batch["updates"]
+    assert (updates["on_missing"], updates["on_other_source"], updates["edges"]) == ("warn", "overwrite", [])
+    assert [r["entity"] for r in updates["nodes"]] == [
+        {"entity_id": f"eid-{n}", "entity_type": "compliance_core__compliance_vulnerability", "dimensions": {}, "entity_expected_version": 1}
+        for n in (1, 2)
+    ]
+    assert all(set(r) == {"entity", "node"} for r in updates["nodes"]), "no removal list: nothing is ever released"
+    assert out.patched == 2
 
-    grid = Grid([_row(1)])
-    prior = get_caller_context()
-    set_caller_context(CallerContext(batch_id="01a00000-0000-7000-8000-000000000001"))
-    try:
-        out = run_write(grid, home)
-    finally:
-        set_caller_context(prior)
-    assert out.patched == 1 and out.failed == 0
-    assert grid.batches and all("batch_name" not in kw and "batch_description" not in kw for _, kw in grid.batches)
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-24")
+def test_a_node_gone_since_the_read_is_named_and_the_rest_of_its_document_lands(home) -> None:
+    class Vanishing(Grid):
+        def batch(self, ops, **kw):
+            result = super().batch(ops, **kw)
+            result.gone = ["eid-2"]
+            return result
+
+    out = run_write(Vanishing([_row(n) for n in range(1, 4)]), home)
+    assert (out.patched, out.failed, out.fields) == (2, 1, 4)
+    assert out.problems == ["grid write: node eid-2: no longer on the grid, nothing was written to it"]
 
 
 def test_patches_go_in_batches_of_fifty(home) -> None:  # enrich-5
@@ -347,23 +362,6 @@ def test_one_refused_patch_costs_only_its_own_node(home) -> None:  # enrich-6
     out = run_write(grid, home)
     assert (out.patched, out.failed) == (4, 1)
     assert len(out.problems) == 1 and "eid-3" in out.problems[0] and "entity_version_conflict" in out.problems[0]
-
-
-def test_a_grid_that_cannot_patch_lists_still_gets_every_other_fact(home) -> None:  # enrich-6
-    grid = Grid([_row(1), _row(2)], list_bug=True)
-    out = run_write(grid, home)
-    written = [op.payload for ops, _ in grid.batches for op in ops if not (grid.list_bug and "cwes" in op.payload)]
-    assert written == [{"title": "T"}, {"title": "T"}], "the retry drops only the list fact, at the version it was read"
-    assert (out.patched, out.failed, out.lists_deferred) == (2, 0, 2)
-    refused = [op for ops, _ in grid.batches for op in ops if "cwes" in op.payload]
-    assert len(refused) == 3, "the two in the first batch, then the first alone; the second is retried without cwes"
-    assert out.problems == [gridwrite.LIST_NOTE], "named once, not once per node"
-
-
-def test_a_node_with_only_a_list_fact_is_deferred_not_failed(home) -> None:  # enrich-6
-    grid = Grid([_row(1, title="kept")], list_bug=True)
-    out = run_write(grid, home)
-    assert (out.patched, out.failed, out.lists_deferred) == (0, 0, 1)
 
 
 @pytest.mark.spec("req-vuln-mosaic-enrich-22")
@@ -393,26 +391,107 @@ def test_without_a_limit_refused_nodes_do_not_end_the_run_early(home) -> None:
     assert (out.patched, out.failed, out.stopped_early) == (2, 10, False)
 
 
-@pytest.mark.spec("req-vuln-mosaic-enrich-22")
-def test_the_read_bound_is_warned_not_silent(home, monkeypatch) -> None:
+@pytest.mark.spec("req-vuln-mosaic-enrich-25")
+def test_the_node_read_has_no_bound_and_ends_at_a_short_page(home, monkeypatch) -> None:
     monkeypatch.setattr(gridwrite, "PAGE", 2)
-    monkeypatch.setattr(gridwrite, "MAX_ROWS", 4)
-    out = run_write(Grid([_row(n) for n in range(1, 9)]), home)
-    assert out.patched == 4
-    assert any("stopped reading after 4 nodes" in problem for problem in out.problems), out.problems
-    # A grid of exactly the bound is warned too, as a maybe: the read cannot ask for the page that would prove it.
-    exact = run_write(Grid([_row(n) for n in range(1, 5)]), home)
-    assert exact.patched == 4 and any("may not have been read" in problem for problem in exact.problems)
-    # A grid that ends exactly at a page boundary below the bound is read to its end and says nothing.
-    monkeypatch.setattr(gridwrite, "MAX_ROWS", 100)
-    assert not any("stopped reading" in problem for problem in run_write(Grid([_row(n) for n in range(1, 5)]), home).problems)
+    assert not hasattr(gridwrite, "MAX_ROWS")
+    grid = Grid([_row(n) for n in range(1, 10)])
+    out = run_write(grid, home)
+    assert out.patched == 9 and out.problems == []
+    # A grid that ends exactly at a page boundary costs one more, empty, read and says nothing.
+    even = run_write(Grid([_row(n) for n in range(1, 9)]), home)
+    assert even.patched == 8 and even.problems == []
 
 
-@pytest.mark.spec("req-vuln-mosaic-enrich-22")
-def test_the_settings_file_limit_is_refused_by_name() -> None:
-    with pytest.raises(SettingsError, match=r"grid\.enrich\.max_nodes_per_run.*run configuration"):
-        parse_settings({"grid": {"enrich": {"max_nodes_per_run": 10000}}})
-    assert not hasattr(parse_settings({}).grid, "max_nodes_per_run")
+@pytest.mark.spec("req-vuln-mosaic-enrich-25")
+def test_nodes_sharing_one_id_across_a_page_boundary_are_all_read(home, monkeypatch) -> None:
+    """Five nodes carry one vuln_id (the same id under different dimensions) and a page holds two: paged on the id
+    alone, the three after the first page would be skipped."""
+    monkeypatch.setattr(gridwrite, "PAGE", 2)
+    rows = [{**_row(1), "eid": f"eid-a{n}"} for n in range(5)] + [_row(2)]
+    asked: list[tuple[str, str]] = []
+
+    def execute(query, inputs):
+        assert "v.entity_id > $eid" in query and "ORDER BY vuln_id ASC, eid ASC" in query
+        asked.append((inputs["after"], inputs["eid"]))
+        ordered = sorted(rows, key=lambda r: (r["vuln_id"], r["eid"]))
+        return {"rows": [dict(r) for r in ordered if (r["vuln_id"], r["eid"]) > (inputs["after"], inputs["eid"])][:2]}
+
+    grid = Grid(rows)
+    out = gridwrite.enrich_grid(
+        run_settings({}), home, execute=execute, submit=as_submit(grid.batch), facts=_facts, overwrite_sources=(), precedence=LEGACY_ORDER
+    )
+    assert out.patched == 6 and sorted(op.target for ops, _ in grid.batches for op in ops) == sorted(r["eid"] for r in rows)
+    assert asked[0] == ("", gridwrite.NIL_ID) and asked[1] == (rows[0]["vuln_id"], "eid-a1")
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-25")
+def test_a_read_that_does_not_advance_ends_instead_of_repeating(home, monkeypatch) -> None:
+    monkeypatch.setattr(gridwrite, "PAGE", 2)
+    calls: list[int] = []
+
+    def execute(query, inputs):
+        if "v.entity_id > $eid" not in query:
+            return {"rows": []}  # the later reads of the write phase (held ratings, statements): nothing held
+        calls.append(1)
+        return {"rows": [dict(_row(1)), dict(_row(2))]}  # the same full page whatever is asked
+
+    grid = Grid([])
+    gridwrite.enrich_grid(
+        run_settings({}), home, execute=execute, submit=as_submit(grid.batch), facts=_facts, overwrite_sources=(), precedence=LEGACY_ORDER
+    )
+    assert len(calls) == 2, "the page after the first is the same: the read ends there"
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-23")
+@pytest.mark.parametrize("grid", [{}, {"enabled": False}, {"vulnerability_types": ["a__b"]}, {"enrich": {"enabled": True}}, {"enrich": {"max_nodes_per_run": 10000}}])
+def test_a_grid_block_in_the_settings_file_is_refused_by_name(grid) -> None:
+    """Whatever it holds: a read or a write turned off by hand must not quietly come back on."""
+    with pytest.raises(SettingsError, match=r"settings invalid at grid: .*run configuration.*grid_enabled.*max_nodes_per_run"):
+        parse_settings({"grid": grid})
+    assert parse_settings({}).grid is None, "settings from the file alone state no grid choice"
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-23")
+def test_grid_work_asked_of_settings_from_no_run_is_refused(home) -> None:
+    from tap_plugin.vuln_mosaic.settings import run_grid
+
+    with pytest.raises(SettingsError, match="no grid choices"):
+        run_grid(parse_settings({}))
+    with pytest.raises(SettingsError, match="no grid choices"):
+        gridwrite.enrich_grid(
+            parse_settings({}), home, execute=lambda *a, **k: {"rows": []}, submit=lambda document: pytest.fail("wrote"),
+            overwrite_sources=(), precedence=("CNA",),
+        )
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-23")
+def test_the_three_grid_choices_are_required_and_nothing_defaults_them() -> None:
+    from tap_cares import run_configuration as rc
+
+    mod = importlib.import_module("tap_plugin.vuln_mosaic.collectors.refresh.collector")
+    cls, grid_problem, grid_settings = mod.VulnMosaicRefreshCollector, mod.grid_problem, mod.grid_settings
+    validation_errors = rc.validation_errors
+    declaration = rc.check_declaration(cls)
+    v4 = {"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1}
+    assert declaration.schema_version == 5
+    with pytest.raises(rc.SettingsInvalidError, match="declare grid_enabled"):
+        rc.migrate_settings(declaration, v4, 4)
+    for name in GRID_ON:
+        assert name in cls.CONFIG_SCHEMA["required"] and "default" not in cls.CONFIG_SCHEMA["properties"][name]
+        assert validation_errors(declaration, {**v4, **{k: v for k, v in GRID_ON.items() if k != name}}), name
+    assert validation_errors(declaration, {**v4, **GRID_ON}) == []
+    many = [f"plugin__type_{n}" for n in range(40)]
+    assert validation_errors(declaration, {**v4, **GRID_ON, "grid_vulnerability_types": many}) == [], "no maximum of our own"
+    for bad in (["Bad Slug; x"], ["single"], ["a__b", "a__b"], ["a__b\n"], "a__b", [1]):
+        assert validation_errors(declaration, {**v4, **GRID_ON, "grid_vulnerability_types": bad}), bad
+    for name in ("grid_enabled", "grid_enrich_enabled"):
+        assert validation_errors(declaration, {**v4, **GRID_ON, name: "yes"}), name
+    chosen = grid_settings({**GRID_ON, "grid_enrich_enabled": False})
+    assert (chosen.enabled, chosen.vulnerability_types, chosen.enrich) == (True, ("compliance_core__compliance_vulnerability",), False)
+    assert grid_problem(GRID_ON) is None and grid_problem({**GRID_ON, "grid_enabled": False, "grid_enrich_enabled": False}) is None
+    assert "grid_enrich_enabled is true while grid_enabled is false" in grid_problem({**GRID_ON, "grid_enabled": False})
+    assert "grid_vulnerability_types is empty" in grid_problem({**GRID_ON, "grid_vulnerability_types": []})
 
 
 @pytest.mark.spec("req-vuln-mosaic-enrich-22")
@@ -423,11 +502,12 @@ def test_the_limit_is_optional_and_a_version_3_configuration_carries_forward() -
 
     declaration = check_declaration(cls)
     v3 = {"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1}
-    assert declaration.schema_version == 4 and cls.CONFIG_MIGRATIONS[4](v3) == v3
-    assert validation_errors(declaration, v3) == [], "absent is the stated choice: no limit"
-    assert validation_errors(declaration, {**v3, "max_nodes_per_run": 60000}) == [], "no maximum"
+    assert cls.CONFIG_MIGRATIONS[4](v3) == v3
+    current = {**v3, **GRID_ON}
+    assert validation_errors(declaration, current) == [], "absent is the stated choice: no limit"
+    assert validation_errors(declaration, {**current, "max_nodes_per_run": 60000}) == [], "no maximum"
     for bad in (0, -1, "10", None, 1.5):
-        assert validation_errors(declaration, {**v3, "max_nodes_per_run": bad}), bad
+        assert validation_errors(declaration, {**current, "max_nodes_per_run": bad}), bad
     assert "default" not in cls.CONFIG_SCHEMA["properties"]["max_nodes_per_run"]
     assert "max_nodes_per_run" not in cls.CONFIG_SCHEMA["required"]
 
@@ -443,16 +523,11 @@ def test_a_node_whose_id_is_not_an_id_is_never_looked_up(home) -> None:  # enric
     assert asked == [] and out.patched == 0 and not Grid([]).batches
 
 
-def test_unwritable_nodes_do_not_starve_the_ones_after_them(home) -> None:  # enrich-6
-    def facts(vuln_id, h, **_):
-        # the first three nodes can only ever be given a list fact; the later ones can be given a title
-        return SimpleNamespace(values={"cwes": ["CWE-506"]} if vuln_id < "CVE-2026-00004" else {"title": "T"}, record_state=None, ratings=None)
-
-    grid = Grid([_row(n) for n in range(1, 9)], list_bug=True)
-    out = run_write(grid, home, facts=facts, limit=2)
-    assert out.patched == 2 and out.lists_deferred == 3 and out.stopped_early, out
-    titled = [op.target for ops, _ in grid.batches for op in ops if op.payload == {"title": "T"}]
-    assert titled == ["eid-4", "eid-5"]
+@pytest.mark.spec("req-vuln-mosaic-enrich-22")
+def test_refused_nodes_do_not_starve_the_ones_after_them(home) -> None:  # enrich-6
+    grid = Grid([_row(n) for n in range(1, 9)], fail_eids={"eid-1", "eid-2", "eid-3"})
+    out = run_write(grid, home, limit=2)
+    assert out.patched == 2 and out.failed == 3 and out.stopped_early, out
 
 
 def test_the_grid_is_read_lazily_not_all_at_once(home, monkeypatch) -> None:  # enrich-6
@@ -466,11 +541,11 @@ def test_the_grid_is_read_lazily_not_all_at_once(home, monkeypatch) -> None:  # 
         return grid.execute(query, inputs)
 
     out = gridwrite.enrich_grid(
-        parse_settings({}),
+        run_settings({}),
         home,
         max_nodes_per_run=1,
         execute=execute,
-        batch=grid.batch,
+        submit=as_submit(grid.batch),
         facts=_facts,
         overwrite_sources=(),
         precedence=LEGACY_ORDER,
@@ -495,7 +570,7 @@ def test_an_unreadable_type_is_named_and_nothing_is_written(home) -> None:  # en
         raise LookupError("unknown entity type")
 
     out = gridwrite.enrich_grid(
-        parse_settings({}), home, execute=execute, batch=lambda *a, **k: pytest.fail("wrote"), overwrite_sources=(), precedence=LEGACY_ORDER
+        run_settings({}), home, execute=execute, submit=lambda document: pytest.fail("wrote"), overwrite_sources=(), precedence=LEGACY_ORDER
     )
     assert out.patched == 0 and out.problems and "LookupError" in out.problems[0]
     assert out.broken, "no configured type could be read: the run is not clean"
@@ -509,8 +584,8 @@ def test_one_unreadable_type_among_readable_ones_is_only_a_warning(home) -> None
             raise LookupError("unknown entity type")
         return grid.execute(query, inputs)
 
-    settings = parse_settings({"grid": {"vulnerability_types": ["bad__type", "compliance_core__compliance_vulnerability"]}})
-    out = gridwrite.enrich_grid(settings, home, execute=execute, batch=grid.batch, facts=_facts, overwrite_sources=(), precedence=LEGACY_ORDER)
+    settings = run_settings({"grid": {"vulnerability_types": ["bad__type", "compliance_core__compliance_vulnerability"]}})
+    out = gridwrite.enrich_grid(settings, home, execute=execute, submit=as_submit(grid.batch), facts=_facts, overwrite_sources=(), precedence=LEGACY_ORDER)
     assert out.patched == 1 and out.problems and not out.broken
 
 
@@ -522,7 +597,7 @@ def _run(home, upstream, clock, writer, settings=None):
 
     return refresh_mod.run_refresh(
         home,
-        settings=parse_settings({"sources": {"kev": {"enabled": False}, "epss": {"enabled": False}, "cvelist": {"enabled": False}}, **(settings or {})}),
+        settings=run_settings({"sources": {"kev": {"enabled": False}, "epss": {"enabled": False}, "cvelist": {"enabled": False}}, **(settings or {})}),
         now=clock,
         fetcher_factory=fetcher_for(FakeOpener({})),
         git_factory=lambda repo, h, remote=None: Git(repo, h, remote=upstream.url, allow_protocol="file"),
@@ -581,20 +656,11 @@ def test_a_newer_epss_score_without_a_percentile_is_not_written_as_a_mixed_group
 
 def test_one_refused_node_is_not_a_broken_write_phase() -> None:  # enrich-6
     assert not EnrichResult(patched=4, failed=1).broken
-    assert not EnrichResult(lists_deferred=3).broken, "a known limit of the grid is a warning, not a failure"
     assert EnrichResult(failed=2).broken and EnrichResult(raised=True).broken
 
 
 def test_no_writer_means_no_write(home, upstream, clock) -> None:
     assert _run(home, upstream, clock, None).enrich is None
-
-
-def test_enrichment_settings_defaults_and_validation() -> None:  # enrich-7
-    grid = parse_settings({}).grid
-    assert grid.enrich is True
-    for bad in ({"enrich": {"enabled": "yes"}}, {"enrich": {"max_nodes_per_run": 0}}, {"enrich": {"x": 1}}):
-        with pytest.raises(SettingsError):
-            parse_settings({"grid": bad})
 
 
 def test_the_enrichment_core_stays_free_of_the_grid() -> None:  # enrich-7
@@ -656,7 +722,7 @@ def test_one_enrich_run_reads_epss_kev_and_settings_once_not_per_node(home, monk
     real_load = lookup.load_settings
     monkeypatch.setattr(lookup, "load_settings", lambda *a, **k: loads.append(1) or real_load(*a, **k))
     grid = Grid(rows)
-    out = gridwrite.enrich_grid(parse_settings({}), home, execute=grid.execute, batch=grid.batch, overwrite_sources=(), precedence=LEGACY_ORDER)
+    out = gridwrite.enrich_grid(run_settings({}), home, execute=grid.execute, submit=as_submit(grid.batch), overwrite_sources=(), precedence=LEGACY_ORDER)
     assert opened.count("epss") == 2, f"EPSS read {opened.count('epss')} times for 600 nodes"
     assert opened.count("kev") == 1 and len(loads) == 1
     # Every node's patch is what an uncached lookup gives it: log4shell its KEV and EPSS groups, the rest kev=false.

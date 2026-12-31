@@ -9,11 +9,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import pytest
 from tap_plugin.vuln_mosaic import refresh as refresh_mod
 from tap_plugin.vuln_mosaic.fetch import Fetcher, TransportError
-from tap_plugin.vuln_mosaic.settings import parse_settings
 from tap_plugin.vuln_mosaic.sources import nvd
 from tap_plugin.vuln_mosaic.store import RecordStore
 
-from .conftest import FakeResponse, make_context
+from .conftest import FakeResponse, make_context, run_settings
 
 FIRST, MIDDLE, LAST = "CVE-2021-44228", "CVE-2022-22965", "CVE-2023-4863"
 HELD = "CVE-2014-0160"
@@ -93,7 +92,7 @@ def hold(home, cve_id: str) -> None:
 
 
 def nvd_run(home, clock, opener):
-    ctx = make_context(home, None, clock, parse_settings({"sources": {"nvd": {"enabled": True}}}),
+    ctx = make_context(home, None, clock, run_settings({"sources": {"nvd": {"enabled": True}}}),
                        lambda hosts: Fetcher(hosts, opener))
     with RecordStore.open_writer(home, "nvd") as store:
         out = nvd.refresh(ctx, store, sleep=lambda s: None)
@@ -147,7 +146,7 @@ def test_the_counts_and_ids_are_in_the_run_report(home, clock, monkeypatch) -> N
     want(home, FIRST, MIDDLE, LAST)
     opener = NvdOpener({c: item(c) for c in (FIRST, MIDDLE, LAST)}, stall=stall_middle("open"))
     report = refresh_mod.run_refresh(
-        home, settings=parse_settings(ONLY_NVD), now=clock, fetcher_factory=lambda hosts: Fetcher(hosts, opener),
+        home, settings=run_settings(ONLY_NVD), now=clock, fetcher_factory=lambda hosts: Fetcher(hosts, opener),
         sleep=lambda s: None,
     )
     assert report.incomplete_sources == ["nvd"] and report.failed_sources == [] and not report.clean
@@ -216,7 +215,7 @@ def test_a_refusal_still_ends_the_source(home, clock) -> None:  # nvd-4: only a 
     want(home, FIRST, MIDDLE, LAST)
     opener = Refusing({c: item(c) for c in (FIRST, MIDDLE, LAST)})
     report = refresh_mod.run_refresh(
-        home, settings=parse_settings(ONLY_NVD), now=clock, fetcher_factory=lambda hosts: Fetcher(hosts, opener),
+        home, settings=run_settings(ONLY_NVD), now=clock, fetcher_factory=lambda hosts: Fetcher(hosts, opener),
         sleep=lambda s: None,
     )
     assert report.failed_sources == ["nvd"] and "HTTP 404" in report.outcomes[0].error
