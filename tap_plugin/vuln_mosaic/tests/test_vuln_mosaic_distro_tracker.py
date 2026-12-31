@@ -260,6 +260,17 @@ class TestUbuntuPath:
         _refresh_ubuntu(ctx)
         assert "UBUNTU_TRACKER_ALL_REQUESTS_FAILED" not in warned
 
+    def test_a_run_a_refusal_stopped_says_nothing_of_all_requests(self, home, clock) -> None:
+        warned: list[str] = []
+        ids = sorted((OPENSSL, SCENARIO, LOG4SHELL))
+        routes = {f"{URL}active/{ids[0]}": 421, f"{URL}active/{ids[1]}": 421, f"{URL}active/{ids[2]}": 403}
+        ctx, opener = _ubuntu_ctx(home, clock, routes, ids=ids)
+        ctx.progress.warn = lambda site, code, text, data=None: warned.append(code)  # type: ignore[method-assign]
+        out = _refresh_ubuntu(ctx)
+        assert not out.ok and len(opener.requests) == 3
+        # Two requests failed alike and a third was refused: "all requests failed with HTTP 421" would be untrue.
+        assert "UBUNTU_TRACKER_REFUSED" in warned and "UBUNTU_TRACKER_ALL_REQUESTS_FAILED" not in warned
+
     @pytest.mark.parametrize("status", [403, 429])
     def test_a_refusal_stops_the_source(self, home, clock, status: int) -> None:
         routes = {f"{URL}active/{OPENSSL}": status, f"{URL}active/{SCENARIO}": (scenario_uct(), {})}
