@@ -270,10 +270,16 @@ def plan_from_store(
         "csaf_vex plan: reading the current CSAF statements and ratings, for the withdrawal pass.",
         {"documents": len(records), "observed": len(observed), "held_vulnerabilities": len(held.ids)},
     )
-    current = vex.read_current(execute, keep=lambda key: owner_of_statement(key) is not None)
+    stalls: list[tuple[str, str]] = []
+    current = vex.read_current(
+        execute, keep=lambda key: owner_of_statement(key) is not None, stalled=lambda why: stalls.append((vex.STATEMENTS_STALLED, why))
+    )
     out = plan(records, observed, current, held.ids)
-    ratings = vex.read_current_ratings(execute, prefixes=(RATING_PREFIX,))
+    ratings = vex.read_current_ratings(
+        execute, prefixes=(RATING_PREFIX,), stalled=lambda why: stalls.append((vex.RATINGS_STALLED, why))
+    )
     add_ratings(out, records, observed, ratings, held.ids)
+    out.stalled = stalls  # named by the grid write: the claims not read are not withdrawn this run
     built = {
         "statements_built": out.written,
         "statements_withdrawn": out.withdrawn,

@@ -16,7 +16,8 @@ The file is kept gzipped, as received. Reading it decompresses at most ``MAX_EXP
 
 It is read as a stream, one entry (a source package's record of one id) at a time, and only the rows of the CVEs
 the grid holds on the listed releases are kept (George, Q462, 2026-12-30; vuln-mosaic-tap#113). So memory follows
-what is kept and not the size of the file: the kept rows, plus the one entry being read. A real entry is about a
+what is kept and not the size of the file: the kept rows, the names needed to refuse a duplicate (every source
+package's name, and the ids of the package being read), and the one entry being read. A real entry is about a
 kilobyte, but nothing here limits one, so a file whose single entry is as large as the bound allows is held as it
 was before this change. Measured 2026-12-31 in the tap-web container on the real file
 (106,010,528 bytes expanded, 4,362 packages, 93,416 entries), peak resident memory and time of ``read_tracker``:

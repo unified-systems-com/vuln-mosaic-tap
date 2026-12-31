@@ -319,7 +319,7 @@ class TestWithdrawal:
             overwrite_sources=(), precedence=("CNA",),
         )  # fmt: skip
         assert asked == ["", keys[1]], "the page after the first is the same: the read ends there"
-        stalled = [p for p in out.problems if "the read stopped advancing after 4 ratings" in p]
+        stalled = [p for p in out.problems if "the read stopped advancing after 2 ratings" in p]
         assert len(stalled) == 1 and "a rating not read is not withdrawn this run" in stalled[0]
         assert out.ratings_withdrawn == 2, "the ratings that were read are withdrawn; the three not read are left"
 
