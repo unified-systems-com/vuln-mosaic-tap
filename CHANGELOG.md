@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.4](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.3...v0.15.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* an empty cwes list is unobserved, so a CWE that NVD holds fills it ([e804915](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/e8049153078d47d32b2f4f2199ac52bede62c193))
+
 ## [0.15.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.2...v0.15.3) (2026-12-31)
 
 
