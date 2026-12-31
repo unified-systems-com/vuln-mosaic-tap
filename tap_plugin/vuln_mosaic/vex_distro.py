@@ -371,9 +371,15 @@ def plan_from_store(tracker: str, home: Any, settings: Any, execute: vex.Execute
         claims, rated, observed, dne = _ubuntu_from_store(home, settings, cves)
     else:
         claims, rated, observed = _debian_from_store(home, settings, cves)
-    current = vex.read_current(execute, keep=lambda key: owner_of_statement(key, tracker) is not None)
-    current_ratings = vex.read_current_ratings(execute, prefixes=(rating_prefix(tracker),))
+    stalls: list[tuple[str, str]] = []
+    current = vex.read_current(
+        execute, keep=lambda key: owner_of_statement(key, tracker) is not None, stalled=lambda why: stalls.append((vex.STATEMENTS_STALLED, why))
+    )
+    current_ratings = vex.read_current_ratings(
+        execute, prefixes=(rating_prefix(tracker),), stalled=lambda why: stalls.append((vex.RATINGS_STALLED, why))
+    )
     out = plan(tracker, claims, rated, observed, current, current_ratings, held.ids)
+    out.stalled = stalls  # named by the grid write: the claims not read are not withdrawn this run
     out.skipped_dne = dne
     built = {
         "observed": len(observed),

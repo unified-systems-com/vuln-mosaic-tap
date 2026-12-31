@@ -282,6 +282,10 @@ class Grid:
         self.rows, self.fail, self.batches = rows, set(fail_eids), []
 
     def execute(self, query, inputs):
+        if "v.entity_id > $eid" not in query:
+            # The write phase's reads of held statements and ratings: this grid holds none. Answering them with
+            # vulnerability rows would be a full page with no key to go on from, which is now named as a stall.
+            return {"rows": []}
         window = [r for r in sorted(self.rows, key=lambda r: r["vuln_id"]) if r["vuln_id"] > inputs["after"]]
         return {"rows": window[: gridwrite.PAGE]}
 

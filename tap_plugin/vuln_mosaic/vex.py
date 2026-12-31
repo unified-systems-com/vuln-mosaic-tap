@@ -71,6 +71,9 @@ class Plan:
     skipped_dne: int = 0  # an Ubuntu tracker row for a package that does not exist in that release (DNE)
     ratings_current: int = 0
     ratings_withdrawn: int = 0
+    #: ``(code, why)`` for each read of the current claims that stopped advancing before its end: the claims after
+    #: it were not read, so they are not withdrawn this run, and the grid write names it (vuln-mosaic-tap#129).
+    stalled: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _node(
@@ -112,18 +115,46 @@ def _statements_query(limit: int) -> str:
     )
 
 
-def read_current(execute: Execute | None, keep: Callable[[str], bool], page: int = 500) -> list[dict[str, Any]]:
+Stalled = Callable[[str], None]
+STATEMENTS_STALLED = "STATEMENTS_READ_STALLED"
+RATINGS_STALLED = "RATINGS_READ_STALLED"
+
+
+def _past(got: list[Any], after: str) -> list[dict[str, Any]]:
+    """The rows with a text key past the one asked for: a row not past it was already read, and is never handed on
+    twice."""
+    return [r for r in got if isinstance(r, dict) and isinstance(r.get("source_key"), str) and r["source_key"] > after]
+
+
+def _stall(got: list[Any], after: str, read: int, what: str) -> str:
+    last = got[-1].get("source_key") if got and isinstance(got[-1], dict) else None
+    return f"the read of the current {what} stopped advancing after {read} (a full page ended at {str(last)[:120]!r}, not past {after[:120]!r})"
+
+
+def read_current(
+    execute: Execute | None, keep: Callable[[str], bool], page: int = 500, stalled: Stalled | None = None
+) -> list[dict[str, Any]]:
     """vuln_mosaic's current statements whose key ``keep`` accepts, every owned field, paged by key. A read failure
-    raises: with no read there is nothing to withdraw against, and the caller must not write as if there were."""
+    raises: with no read there is nothing to withdraw against, and the caller must not write as if there were.
+
+    A full page that does not advance past the last one ends the read, and ``stalled`` is told how far it got: the
+    statements after it were not read. The part read is returned, since a part read withdraws less and never
+    writes a wrong claim (ruled 2026-12-30, vuln-mosaic-tap#129)."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute  # late: the refresh core stays Django-free
     rows: list[dict[str, Any]] = []
-    after = ""
+    after, read = "", 0
     while True:
         got = execute(_statements_query(page), {"source": PRODUCER, "state": CURRENT, "after": after}).get("rows") or []
-        batch = [r for r in got if isinstance(r, dict) and isinstance(r.get("source_key"), str)]
+        read += len(got)
+        batch = _past(got, after)
         rows.extend(r for r in batch if keep(r["source_key"]))
-        if len(got) < page or not batch or batch[-1]["source_key"] <= after:
+        if len(got) < page:
+            return rows  # a short page is the end
+        if not batch or not isinstance(got[-1], dict) or got[-1].get("source_key") != batch[-1]["source_key"]:
+            # A key that does not advance would be asked for again for ever. It ends the read, and is said.
+            if stalled is not None:
+                stalled(_stall(got, after, read, "statements"))
             return rows
         after = batch[-1]["source_key"]
 
@@ -140,14 +171,15 @@ def _rating_query(limit: int) -> str:
 
 
 def read_current_ratings(
-    execute: Execute | None, prefixes: tuple[str, ...], page: int = 500
+    execute: Execute | None, prefixes: tuple[str, ...], page: int = 500, stalled: Stalled | None = None
 ) -> dict[str, dict[str, Any]]:
     """vuln_mosaic's current ratings whose key starts with one of ``prefixes``, by source_key. Raises when the grid
-    cannot be read."""
+    cannot be read. A read that stops advancing ends, tells ``stalled``, and returns the part read, as
+    ``read_current`` does."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute
     held: dict[str, dict[str, Any]] = {}
-    after = ""
+    after, read = "", 0
     while True:
         got = (
             execute(
@@ -155,9 +187,14 @@ def read_current_ratings(
             ).get("rows")
             or []
         )
-        batch = [r for r in got if isinstance(r, dict) and isinstance(r.get("source_key"), str)]
+        read += len(got)
+        batch = _past(got, after)
         held.update((r["source_key"], r) for r in batch if r["source_key"].startswith(prefixes))
-        if len(got) < page or not batch or batch[-1]["source_key"] <= after:
+        if len(got) < page:
+            return held  # a short page is the end
+        if not batch or not isinstance(got[-1], dict) or got[-1].get("source_key") != batch[-1]["source_key"]:
+            if stalled is not None:
+                stalled(_stall(got, after, read, "ratings"))
             return held
         after = batch[-1]["source_key"]
 
@@ -211,8 +248,16 @@ def retire_alas(current: Iterable[Mapping[str, Any]], current_ratings: Mapping[s
 
 def retire_alas_from_grid(execute: Execute | None = None) -> Plan:
     """The retirement plan from what the grid holds. A read failure raises, and nothing is withdrawn on a guess."""
-    statements = read_current(execute, keep=lambda key: _cve_of(key) is not None)
-    return retire_alas(statements, read_current_ratings(execute, prefixes=(RATING_PREFIX,)))
+    stalls: list[tuple[str, str]] = []
+    statements = read_current(
+        execute, keep=lambda key: _cve_of(key) is not None, stalled=lambda why: stalls.append((STATEMENTS_STALLED, why))
+    )
+    ratings = read_current_ratings(
+        execute, prefixes=(RATING_PREFIX,), stalled=lambda why: stalls.append((RATINGS_STALLED, why))
+    )
+    out = retire_alas(statements, ratings)
+    out.stalled = stalls
+    return out
 
 
 __all__ = ["Plan", "read_current", "read_current_ratings", "retire_alas", "retire_alas_from_grid"]

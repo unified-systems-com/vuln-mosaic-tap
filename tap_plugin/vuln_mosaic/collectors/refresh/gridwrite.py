@@ -62,6 +62,7 @@ _SITE_TRACKER_SKIPPED_UNWRITABLE = "8a3b"
 _SITE_NODE_GONE = "37ed"
 _SITE_READ_STALLED = "f239"
 _SITE_RATINGS_READ_STALLED = "2817"
+_SITE_CLAIMS_READ_STALLED = "81ef"
 _SITE_IDS_UNRESOLVED = "008b"
 _SITE_ADVISORY_DOCUMENTS_UNREAD = "b3c0"
 UNRESOLVED_NAMED = 20  # ids named in the one unresolved-ids warning, as the id read names its refused values
@@ -484,6 +485,13 @@ def _pages(rows: Iterator[dict[str, Any]], size: int) -> Iterator[list[dict[str,
         yield page
 
 
+def _name_stalls(plan: Any, whose: str, out: EnrichResult, progress: Progress) -> None:
+    """A plan whose read of the current claims stopped advancing is still used, and said: the claims after the stop
+    were not read, so they are not withdrawn this run (vuln-mosaic-tap#129)."""
+    for code, why in getattr(plan, "stalled", ()):
+        _problem(out, progress, _SITE_CLAIMS_READ_STALLED, code, f"{whose}: {why}; a claim not read is not withdrawn this run")
+
+
 def _retire_alas(execute: Execute, out: EnrichResult, progress: Progress) -> None:
     """Withdraw every claim the removed ``alas`` source left current (Q51b, req-vuln-mosaic-csaf-vex-9), whatever
     sources are enabled: no source restates them any more. A failed read withdraws nothing and names why."""
@@ -497,6 +505,7 @@ def _retire_alas(execute: Execute, out: EnrichResult, progress: Progress) -> Non
         out.alas_retirement_not_planned = True
         progress.end(RETIRE_ALAS, FAILED, reason="alas_retirement_not_planned")
         return
+    _name_stalls(plan, "alas retirement", out, progress)
     out.grift_nodes.extend(plan.envelopes)  # nodes only: a withdrawal re-sends no edge
     out.vex_withdrawn += plan.withdrawn
     out.ratings_withdrawn += plan.ratings_withdrawn
@@ -522,6 +531,7 @@ def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichR
         out.csaf_vex_not_planned = True
         progress.end(CSAF_PLAN, FAILED, reason="csaf_vex_not_planned")
         return
+    _name_stalls(plan, "csaf_vex", out, progress)
     for envelope in plan.envelopes:
         (out.grift_edges if envelope["entity"]["entity_type"] == "edge" else out.grift_nodes).append(envelope)
     out.vex_current += plan.written
@@ -568,6 +578,7 @@ def _add_tracker(source: str, settings: Settings, home: Path, execute: Execute, 
         out.trackers_not_planned.append(source)
         progress.end(phase, FAILED, reason=f"{source}_not_planned")
         return
+    _name_stalls(plan, source, out, progress)
     for envelope in plan.envelopes:
         (out.grift_edges if envelope["entity"]["entity_type"] == "edge" else out.grift_nodes).append(envelope)
     out.vex_current += plan.written
