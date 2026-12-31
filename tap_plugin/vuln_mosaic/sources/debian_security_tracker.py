@@ -21,7 +21,7 @@ from tap_plugin.vuln_mosaic import files
 from tap_plugin.vuln_mosaic.fetch import FetchError
 from tap_plugin.vuln_mosaic.outcome import RunContext, SourceOutcome
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts, is_stale, to_iso
-from tap_plugin.vuln_mosaic.tracker_debian import MAX_DOWNLOAD_BYTES, open_tracker
+from tap_plugin.vuln_mosaic.tracker_debian import MAX_DOWNLOAD_BYTES, read_tracker
 
 SOURCE = "debian_security_tracker"
 URL = "https://security-tracker.debian.org/tracker/data/json"
@@ -61,9 +61,9 @@ def refresh(ctx: RunContext) -> SourceOutcome:
             outcome.ok, outcome.error = False, f"served with content-encoding {encoding!r}, which is not read"
             return _finish(ctx, outcome, cfg.max_age_days)
         with open(target, "rb") as stream:
-            data = open_tracker(stream)  # raises IntegrityError: the held build keeps serving
-        packages, ids = len(data), sum(len(v) for v in data.values())
-        del data
+            # Every entry's shape is checked and none is kept. Raises IntegrityError: the held build keeps serving.
+            read = read_tracker(stream, (), ())
+        packages, ids = read.packages, read.ids
         lm = got.headers.get("last-modified")
         (staging / VALIDATORS).write_text(json.dumps({"last_modified": lm} if lm else {}))
         as_of = to_iso(parsedate_to_datetime(lm)) if lm else now

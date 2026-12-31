@@ -432,14 +432,13 @@ def _ubuntu_from_store(home: Any, settings: Any, cves: list[str]) -> tuple[list[
 def _debian_from_store(home: Any, settings: Any, cves: list[str]) -> tuple[list[Claim], list[Rated], list[str]]:
     from tap_plugin.vuln_mosaic import files
     from tap_plugin.vuln_mosaic.sources.debian_security_tracker import ARTIFACT, SOURCE
-    from tap_plugin.vuln_mosaic.tracker_debian import open_tracker, rows_for
+    from tap_plugin.vuln_mosaic.tracker_debian import read_tracker
 
     if files.current_build(home, SOURCE) is None:
         return [], [], []
     with files.open_current(home, SOURCE, ARTIFACT) as stream:
-        data = open_tracker(stream)
-    by_cve = rows_for(data, cves, settings.sources[SOURCE].releases)
-    del data
+        # Read as a stream: only these CVEs' rows on the listed releases are held (vuln-mosaic-tap#113).
+        by_cve = read_tracker(stream, cves, settings.sources[SOURCE].releases).rows
     claims: list[Claim] = []
     rated: list[Rated] = []
     for cve_id in cves:
