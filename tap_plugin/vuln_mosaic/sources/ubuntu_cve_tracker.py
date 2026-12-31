@@ -91,6 +91,7 @@ class _Listing(HTMLParser):
         self.paged = False
         self.nested = False  # a table inside the listing table: its rows are not read, so the page is not either
         self.rows: list[list[str] | None] = []
+        self.files: set[str] = set()  # the links that are files (``ls-blob``): a directory is an entry, not a CVE file
         self._depth = 0  # table nesting inside the listing table; 0 is outside it
         self._data_cells = 0
 
@@ -119,6 +120,8 @@ class _Listing(HTMLParser):
             links = self.rows[-1]
             if links is not None:  # the open row is always a list; only a finished header row is None
                 links.append(given.get("href") or "")
+                if "ls-blob" in classes:
+                    self.files.add(given.get("href") or "")
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "table" and self._depth:
@@ -163,7 +166,8 @@ def listed(body: bytes, directory: str) -> set[str] | None:
         name = links[0][len(prefix) :]
         if not name or "/" in name:
             return None
-        names.add(name)
+        if links[0] in page.files:  # a directory named like a CVE is accounted for as a row, and is no CVE file
+            names.add(name)
     return {name for name in names if _CVE_FILE.match(name)}
 
 

@@ -311,6 +311,13 @@ class TestUbuntuListings:
         other = b'<TR><TD class="ls-mode">-rw-r--r--</TD><td><a href="/ubuntu-cve-tracker/tree/active/CVE-2099-0044" class="txt ls-blob">CVE-2099-0044</a></td></TR>\n</table>'
         assert ubuntu_source.listed(page.replace(b"</table>", other), "active") == {"CVE-2099-0012", "CVE-2099-0044"}
 
+    def test_a_directory_named_like_a_cve_is_an_entry_and_not_a_cve_file(self, home, clock) -> None:
+        """Review of the 0.14 backport: only a CVE-named file is a listed CVE (-15). A directory with such a name
+        is a row the page accounts for, and nothing asks for it as a file."""
+        page, headers = _listing("active", ("CVE-2099-0012",))
+        folder = b"<tr><td class='ls-mode'>d---------</td><td><a class='ls-dir' href='/ubuntu-cve-tracker/tree/active/CVE-2099-0044'>CVE-2099-0044</a></td></tr>\n</table>"
+        assert ubuntu_source.listed(page.replace(b"</table>", folder), "active") == {"CVE-2099-0012"}
+
     @pytest.mark.parametrize(
         "change",
         [
