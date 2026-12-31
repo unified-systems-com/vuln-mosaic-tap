@@ -58,7 +58,7 @@ from tap_plugin.vuln_mosaic.lookup import (
     get_nvd,
     get_osv,
 )
-from tap_plugin.vuln_mosaic.records import CISA_ADP, CnaRating, CvssMetric, ParsedRecord, extract_record, nvd_primary_cvss
+from tap_plugin.vuln_mosaic.records import CISA_ADP, CnaRating, CvssMetric, ParsedRecord, extract_record, nvd_cwes, nvd_primary_cvss
 
 # Every node field this module may write. A node is read for exactly these.
 FIELDS = (
@@ -160,6 +160,23 @@ CVSS_SOURCES = (CNA_SOURCE, CISA_ADP, NVD_SOURCE)
 def _container_metric(parsed: ParsedRecord | None, container: str) -> CvssMetric | None:
     """The container's first metric, which is its newest scoring version (records.py orders them so)."""
     return next((m for m in (parsed.cvss if parsed else None) or () if m.container == container), None)
+
+
+def _nvd_cwe_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
+    """NVD's CWE ids, when the CVE record states none (``req-vuln-mosaic-nvd-12``).
+
+    The CVE record's own CWEs always win: this reads NVD only when the record gave no CWE id (it has no problem
+    types, or lists none), and writes only a non-empty list, so a CVE NVD has not analysed stays unobserved. A
+    record cvelistV5 rejected adds none, and neither does one NVD rejected or does not hold. Like every fact it
+    only fills: a ``cwes`` the node already has, an empty list included, is left alone."""
+    if facts.record_state == REJECTED or facts.values.get("cwes"):
+        return
+    result = get_nvd(cve_id, home=home)
+    if result.state != FOUND or result.record is None:
+        return
+    cwes = nvd_cwes(result.record)
+    if cwes:
+        facts.values["cwes"] = cwes
 
 
 def _nvd_metric(cve_id: str, home: Path | None) -> CvssMetric | None:
@@ -330,6 +347,7 @@ def facts_for(
     facts = Facts()
     if CVE_ID_RE.fullmatch(vuln_id):
         parsed = _cve_facts(vuln_id, home, facts)
+        _nvd_cwe_facts(vuln_id, home, facts)
         _cvss_facts(vuln_id, home, parsed, precedence, facts, csaf)
         _kev_facts(vuln_id, home, facts)
         _epss_facts(vuln_id, home, facts)

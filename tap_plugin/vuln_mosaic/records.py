@@ -7,6 +7,7 @@ not in the record); an empty list is observed-empty.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -356,3 +357,30 @@ def nvd_primary_cvss(item: dict[str, Any]) -> CvssMetric | None:
                 primary=True,
             )
     return None
+
+
+_NVD_CWE_RE = re.compile(r"^CWE-[0-9]{1,7}$")
+NVD_SECONDARY = "Secondary"
+
+
+def nvd_cwes(item: dict[str, Any]) -> list[str]:
+    """The CWE ids an NVD API 2.0 vulnerability object states, or ``[]`` (``req-vuln-mosaic-nvd-12``).
+
+    ``cve.weaknesses`` is a list of entries, each with a ``source``, a ``type`` (``Primary`` or ``Secondary``) and
+    ``description`` values such as ``CWE-362`` (*documented* by NVD and *observed* 2026-12-30). The ``Primary``
+    entries' ids are taken; only when they give none are the ``Secondary`` entries' taken. NVD's placeholders
+    (``NVD-CWE-Other``, ``NVD-CWE-noinfo``) and anything else not shaped ``CWE-<digits>`` are dropped: they say
+    that no specific weakness is assigned, which is not a CWE. Order is NVD's, without repeats."""
+    entries = _as_dict(item.get("cve")).get("weaknesses")
+    by_type: dict[str, list[str]] = {NVD_PRIMARY: [], NVD_SECONDARY: []}
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, dict) or entry.get("type") not in by_type:
+            continue
+        found = by_type[entry["type"]]
+        descriptions = entry.get("description")
+        for description in descriptions if isinstance(descriptions, list) else ():
+            value = description.get("value") if isinstance(description, dict) else None
+            if isinstance(value, str) and _NVD_CWE_RE.fullmatch(value) and value not in found:
+                found.append(value)
+    return by_type[NVD_PRIMARY] or by_type[NVD_SECONDARY]
+

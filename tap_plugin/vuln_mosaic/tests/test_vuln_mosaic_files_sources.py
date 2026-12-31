@@ -226,7 +226,7 @@ NVD_ITEM = {"cve": {"id": "CVE-2021-44228", "vulnStatus": "Analyzed", "lastModif
 def test_nvd_by_id_paginates_and_rate_limits(home, clock) -> None:  # nvd-2, nvd-3
     from urllib.parse import urlencode
 
-    url_id = f"{nvd.BASE}?{urlencode({'cveId': 'CVE-2021-44228'})}"
+    url_id = f"{nvd.BASE}?{urlencode({'cveIds': 'CVE-2021-44228'})}"
     opener = FakeOpener({url_id: (json.dumps({"vulnerabilities": [NVD_ITEM], "totalResults": 1, "resultsPerPage": 1}).encode(), {})})
     (home / "wanted").mkdir(parents=True)
     (home / "wanted" / "t.json").write_text(json.dumps({"ids": ["CVE-2021-44228"]}))
@@ -243,7 +243,7 @@ def test_nvd_backs_off_on_429(home, clock) -> None:  # nvd-3
     import urllib.error
     from urllib.parse import urlencode
 
-    url_id = f"{nvd.BASE}?{urlencode({'cveId': 'CVE-2021-44228'})}"
+    url_id = f"{nvd.BASE}?{urlencode({'cveIds': 'CVE-2021-44228'})}"
     attempts = []
 
     class Flaky(FakeOpener):
@@ -267,7 +267,7 @@ def test_nvd_quarantines_a_foreign_id(home, clock) -> None:
     from urllib.parse import urlencode
 
     wrong = {"cve": {"id": "CVE-2021-99999", "vulnStatus": "Analyzed"}}
-    url_id = f"{nvd.BASE}?{urlencode({'cveId': 'CVE-2021-44228'})}"
+    url_id = f"{nvd.BASE}?{urlencode({'cveIds': 'CVE-2021-44228'})}"
     opener = FakeOpener({url_id: (json.dumps({"vulnerabilities": [wrong]}).encode(), {})})
     (home / "wanted").mkdir(parents=True)
     (home / "wanted" / "t.json").write_text(json.dumps({"ids": ["CVE-2021-44228"]}))
@@ -282,7 +282,7 @@ def test_nvd_quarantine_does_not_advance_cursor_or_facts(home, clock) -> None:
     from urllib.parse import urlencode
 
     wrong = {"cve": {"id": "CVE-2021-99999", "vulnStatus": "Analyzed"}}
-    url_id = f"{nvd.BASE}?{urlencode({'cveId': 'CVE-2021-44228'})}"
+    url_id = f"{nvd.BASE}?{urlencode({'cveIds': 'CVE-2021-44228'})}"
     opener = FakeOpener({url_id: (json.dumps({"vulnerabilities": [wrong]}).encode(), {})})
     (home / "wanted").mkdir(parents=True)
     (home / "wanted" / "t.json").write_text(json.dumps({"ids": ["CVE-2021-44228"]}))

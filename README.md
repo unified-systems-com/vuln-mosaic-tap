@@ -71,6 +71,14 @@ A vulnerability node whose id is a GitHub advisory (`GHSA-…`), a Go vulnerabil
 
 The spec is `req-vuln-mosaic-alias`.
 
+## The NVD source
+
+The `nvd` source is off by default. Enabled, it holds NVD's record for each wanted CVE, asked for up to 100 CVE ids per request at one request per 6.5 seconds with no API key, and kept current by a last-modified window. Enrichment uses a held record for NVD's own CVSS (when `NVD` is in `cvss_source_precedence`) and for NVD's CWE ids when the CVE record states none.
+
+This product uses data from the NVD API but is not endorsed or certified by the NVD.
+
+The CVE panel shows the same notice wherever it shows NVD data.
+
 ## Configuring the refresh
 
 `vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 4. The three settings below are required, and nothing defaults any of them. A fourth, `max_nodes_per_run`, is optional: leave it out and a run patches every vulnerability node it can, a batch at a time; set it and a run stops after patching that many and leaves the rest for the next run. Up to v0.14.5 this limit was `grid.enrich.max_nodes_per_run` in `settings.json` with a default of 2000; a `settings.json` that still names it is refused, so remove that line (and set `max_nodes_per_run` in the run configuration if you want a limit):
