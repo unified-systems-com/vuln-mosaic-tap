@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.14.8](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.7...v0.14.8) (2026-12-31)
+
+
+### Features
+
+* **nvd:** ask for up to 100 CVE ids per request, and fill CWE from NVD where the CVE record states none ([5d1316b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/5d1316bd4821d47e39d179924bf4933686cf9065))
+* **nvd:** ask for up to 100 CVE ids per request, and fill CWE from NVD where the CVE record states none ([e951801](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/e951801e422522eaa5317ad81a560e708fe9ea1b))
+
+
+### Bug Fixes
+
+* **nvd:** a by-id answer must carry the count of what it holds, and the quarantine key is never free text ([35614f7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/35614f758ee601de1c92c0840770767f9a9d86ea))
+
 ## [0.14.7](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.6...v0.14.7) (2026-12-31)
 
 
