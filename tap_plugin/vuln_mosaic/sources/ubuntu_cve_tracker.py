@@ -146,8 +146,12 @@ def listed(body: bytes, directory: str) -> set[str] | None:
     directory, so none is never a true answer). One row in any other shape among thousands makes the page unread."""
     if _TABLE not in body or _FOOTER not in body or not body.rstrip().endswith(_END):
         return None
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return None  # a byte replaced inside a link would change a name, and the entry would go unread
     page = _Listing()
-    page.feed(body.decode("utf-8", "replace"))
+    page.feed(text)
     page.close()
     if page.tables != 1 or not page.closed or page.paged or page.nested or len(page.rows) < 2 or page.rows[0] is not None:
         return None
