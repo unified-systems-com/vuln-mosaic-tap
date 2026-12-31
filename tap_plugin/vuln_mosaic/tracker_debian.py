@@ -16,7 +16,9 @@ The file is kept gzipped, as received. Reading it decompresses at most ``MAX_EXP
 
 It is read as a stream, one entry (a source package's record of one id) at a time, and only the rows of the CVEs
 the grid holds on the listed releases are kept (George, Q462, 2026-12-30; vuln-mosaic-tap#113). So memory follows
-what is kept and not the size of the file. Measured 2026-12-31 in the tap-web container on the real file
+what is kept and not the size of the file: the kept rows, plus the one entry being read. A real entry is about a
+kilobyte, but nothing here limits one, so a file whose single entry is as large as the bound allows is held as it
+was before this change. Measured 2026-12-31 in the tap-web container on the real file
 (106,010,528 bytes expanded, 4,362 packages, 93,416 entries), peak resident memory and time of ``read_tracker``:
 keeping nothing 26 MiB and 1.0 s (24 MiB is the interpreter with this module imported), keeping the rows of 5,000
 CVEs on five releases 34 MiB and 1.0 s, of 50,000 CVEs 107 MiB and 1.5 s; the whole-document parse this replaces
@@ -176,12 +178,13 @@ class _Text:
         self._decode = codecs.getincrementaldecoder("utf-8")()
         self._json = json.JSONDecoder()
         self._buf, self._pos, self._eof = "", 0, False
+        self.attempts = 0  # decodes tried, counted so a test can hold the work to the size of what is read
 
-    def _fill(self) -> bool:
+    def _fill(self, size: int | None = None) -> bool:
         """Drop the text already read and add the next read. False when the file has ended."""
         if self._eof:
             return False
-        raw = self._raw.read(READ_BYTES)
+        raw = self._raw.read(size or READ_BYTES)
         self._eof = not raw
         self._buf = self._buf[self._pos :] + self._decode.decode(raw, final=self._eof)
         self._pos = 0
@@ -198,14 +201,21 @@ class _Text:
                 return ""
 
     def value(self) -> Any:
-        """Decode the one JSON value at the cursor, reading more of the file while it is incomplete."""
+        """Decode the one JSON value at the cursor, reading more of the file while it is incomplete.
+
+        An incomplete value is decoded again from its start, so each further read for the same value is twice the
+        last: a value of any size is then decoded a number of times that grows with the logarithm of its size, and
+        the work stays in proportion to it. This is how much is read at a time, never a limit on a value."""
         self.peek()
+        more = READ_BYTES
         while True:
+            self.attempts += 1
             try:
                 got, end = self._json.raw_decode(self._buf, self._pos)
             except ValueError as exc:
-                if not self._fill():
+                if not self._fill(more):
                     raise IntegrityError(f"the Debian tracker file is cut off or malformed: {str(exc)[:120]}") from None
+                more *= 2
                 continue
             # A number or literal ending exactly where the text read so far ends may be cut; a string, object or
             # array carries its own end. The names and entries read here are strings and objects, and anything

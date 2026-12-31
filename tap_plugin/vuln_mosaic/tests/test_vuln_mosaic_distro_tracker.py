@@ -352,6 +352,26 @@ class TestDebianFile:
         assert (got.packages, got.ids) == (len(data), sum(len(v) for v in data.values()))
         assert read_tracker(_gz_stream(data), (), ()).rows == {}, "the download check keeps nothing"
 
+    def test_an_entry_far_longer_than_one_read_is_read_in_doubling_steps(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        """Nothing limits an entry. One far longer than a read is still read whole and right, and the times it is
+        decoded grow with the logarithm of its size, so the work stays in proportion to it (vuln-mosaic-tap#113)."""
+        import io
+
+        from tap_plugin.vuln_mosaic import tracker_debian
+
+        monkeypatch.setattr(tracker_debian, "READ_BYTES", 64)
+        long = "x" * 200_000  # 3,125 reads of 64 bytes, were each refill one read
+        data = {"examplelib": {"CVE-2099-0001": {"description": long, "releases": {"bookworm": {"status": "open", "urgency": "low"}}}}}
+        reader = tracker_debian._Text(io.BytesIO(json.dumps(data).encode()))
+        entries = []
+        for package in reader.names("the file", "source packages"):
+            for vuln_id in reader.names(package, "ids"):
+                entries.append((package, vuln_id, reader.value()))
+        assert entries == [("examplelib", "CVE-2099-0001", data["examplelib"]["CVE-2099-0001"])]
+        assert reader.attempts <= 20, f"{reader.attempts} decodes for one long entry: the reads must double"
+        got = read_tracker(_gz_stream(data), ["CVE-2099-0001"], ["bookworm"])
+        assert [r.release for r in got.rows["CVE-2099-0001"]] == ["bookworm"]
+
     def test_an_expansion_past_the_bound_is_refused(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
         from tap_plugin.vuln_mosaic import tracker_debian
 
