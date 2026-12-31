@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.15.8](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.7...v0.15.8) (2026-12-31)
+
+
+### Bug Fixes
+
+* a table inside the Ubuntu listing table makes the page unread ([72cc572](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/72cc57280e0ede01b093ff361f01e99d9d14b4d2))
+* the listing parser states its row check without an assert ([a8f23a9](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a8f23a9d21761b256b8c5cc35437e551dacf3e72))
+* **ubuntu-tracker:** a listing page the parser cannot account for is unread ([bf429e2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/bf429e27926cd0ea6839eacb712606c6c1f81796))
+* **ubuntu-tracker:** read a listing with the standard HTML parser, every row accounted for ([073c3f8](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/073c3f8d83b439382a9f5648929b7464b961c10e))
+
+
+### Performance Improvements
+
+* **ubuntu-tracker:** read the directory listings first, ask only for files that exist ([33d99c4](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/33d99c477b773c93a0d27abfdc1750c328224ba6))
+* **ubuntu-tracker:** read the directory listings first, ask only for files that exist ([f8057ff](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f8057ffbb536fc98bc001db61223a003c827ae19))
+
 ## [0.15.7](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.6...v0.15.7) (2026-12-31)
 
 
