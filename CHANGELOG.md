@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.1...v0.15.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* a stalled read's message counts the rows read, not the repeated page ([71655c8](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/71655c88a315dae6204d4198a29ca8268d19b06a))
+* a statement or rating read that stops advancing is named ([21302d1](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/21302d170ce721b26b88eded70f5c5293badcf7e))
+* a statement or rating read that stops advancing is named ([1459f47](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/1459f470a90dd5d58733b2f5c606f73ec47dd7dc))
+
 ## [0.15.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.0...v0.15.1) (2026-12-31)
 
 
