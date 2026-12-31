@@ -12,7 +12,7 @@ from pathlib import Path
 
 import jsonschema
 
-from tap_plugin.vuln_mosaic.ids import GHSA_ID_RE, id_kind, validate_vuln_id
+from tap_plugin.vuln_mosaic.ids import GHSA_ID_RE, id_kind, validate_grid_id, validate_vuln_id
 from tap_plugin.vuln_mosaic.settings import load_schema
 from tap_plugin.vuln_mosaic.store import RecordStore
 
@@ -137,10 +137,10 @@ def ingest_grid(store: RecordStore, ids: Iterable[str], *, kind: str = "cve") ->
     full = False
     for value in ids:
         try:
-            vuln_id = validate_vuln_id(value)
+            vuln_id = validate_grid_id(value)  # a GO or ALAS id is an id, of a kind no wanted table holds
         except ValueError:
             if len(problems) < 20:
-                problems.append(f"grid: not a CVE, GHSA or MAL id: {value!r:.80}")
+                problems.append(f"grid: not a CVE, GHSA, MAL, GO or ALAS id: {value!r:.80}")
             continue
         if id_kind(vuln_id) != kind:
             continue

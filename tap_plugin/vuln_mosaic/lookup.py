@@ -14,7 +14,7 @@ from typing import Any
 from tap_plugin.vuln_mosaic import files
 from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.advisories import ParsedAdvisory, extract_advisory
-from tap_plugin.vuln_mosaic.ids import validate_cve_id, validate_ghsa_id, validate_mal_id
+from tap_plugin.vuln_mosaic.ids import MAL_ID_RE, validate_cve_id, validate_ghsa_id, validate_osv_id
 from tap_plugin.vuln_mosaic.locking import LockBusy, writer_lock
 from tap_plugin.vuln_mosaic.settings import SettingsError, load_settings
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts, is_stale
@@ -78,6 +78,34 @@ class RunCache:
         self._epss_asked: set[str] = set()
         self._epss_header: tuple[str | None, str | None] = (None, None)
         self._epss_held: bool | None = None
+        # The held OSV zips this run opened, by ecosystem, and the ids already looked up in them: opening a zip reads
+        # its whole directory, so a run with many OSV-keyed nodes opens each zip once, not once per node.
+        self._osv_archives: dict[str, tuple[Any, zipfile.ZipFile] | None] = {}
+        self.osv_results: dict[str, Any] = {}
+
+    def osv_archive(self, eco: str) -> zipfile.ZipFile | None:
+        """The held zip of ``eco``, opened once for the run, or None when it is not held or not readable."""
+        if eco not in self._osv_archives:
+            self.reads["osv"] = self.reads.get("osv", 0) + 1
+            try:
+                handle = files.open_current(self.root, f"osv/{eco}", "all.zip")
+            except (FileNotFoundError, ValueError):
+                self._osv_archives[eco] = None
+            else:
+                try:
+                    self._osv_archives[eco] = (handle, zipfile.ZipFile(handle))
+                except (zipfile.BadZipFile, OSError):
+                    handle.close()
+                    self._osv_archives[eco] = None
+        held = self._osv_archives[eco]
+        return held[1] if held is not None else None
+
+    def close(self) -> None:
+        for held in self._osv_archives.values():
+            if held is not None:
+                held[1].close()
+                held[0].close()
+        self._osv_archives.clear()
 
     def max_age(self, source: str) -> int:
         if self._settings is None:
@@ -172,6 +200,7 @@ def run_cache(home: Path | None = None) -> Iterator[RunCache]:
         yield cache
     finally:
         _CACHE.reset(token)
+        cache.close()
 
 
 def _run_cache(root: Path) -> RunCache | None:
@@ -377,29 +406,56 @@ def _held_osv_ecosystems(root: Path) -> list[str]:
 
 
 def get_osv(osv_id: str, *, home: Path | None = None) -> OsvResult:
-    """Read a malicious-package advisory (``MAL-YYYY-N``) from the OSV ecosystem zips this plugin holds.
+    """Read a malicious-package advisory (``MAL-YYYY-N``) or a Go vulnerability database record (``GO-YYYY-N``)
+    from the OSV ecosystem zips this plugin holds.
 
     Raises ``ValueError`` for a malformed id before any I/O. A pure read: nothing is queued or fetched,
     because OSV is held as whole ecosystem zips (the operator opts ecosystems in; ``req-vuln-mosaic-osv-1``).
-    The member is found by name in the zip's directory, so the cost is one lookup per held ecosystem."""
-    validate_mal_id(osv_id)
+    The member is found by name in the zip's directory, so the cost is one lookup per held ecosystem. Inside a
+    ``run_cache`` each zip is opened once for the run and an id is looked up once."""
+    validate_osv_id(osv_id)
     root = resolve_home(home)
+    cache = _run_cache(root)
+    if cache is not None and osv_id in cache.osv_results:
+        return cache.osv_results[osv_id]
+    result = _get_osv(osv_id, root, cache)
+    if cache is not None:
+        cache.osv_results[osv_id] = result
+    return result
+
+
+def _osv_member(root: Path, eco: str, name: str, cache: RunCache | None) -> Any:
+    """The parsed member ``name`` of the held zip of ``eco``, or None when it is not there or not readable."""
+    if cache is not None:
+        archive = cache.osv_archive(eco)
+        if archive is None:
+            return None
+        try:
+            with archive.open(archive.getinfo(name)) as member:
+                return json.loads(member.read(MAX_OSV_MEMBER_BYTES + 1))  # a larger member is cut and fails to parse
+        except (KeyError, zipfile.BadZipFile, ValueError, OSError):
+            return None
+    try:
+        handle = files.open_current(root, f"osv/{eco}", "all.zip")
+    except (FileNotFoundError, ValueError):
+        return None
+    with handle:
+        try:
+            with zipfile.ZipFile(handle) as archive:
+                with archive.open(archive.getinfo(name)) as member:
+                    body = member.read(MAX_OSV_MEMBER_BYTES + 1)  # a larger member is cut and fails to parse
+                return json.loads(body)
+        except (KeyError, zipfile.BadZipFile, ValueError, OSError):
+            return None  # not in this zip, or this zip is unreadable: the next ecosystem may hold it
+
+
+def _get_osv(osv_id: str, root: Path, cache: RunCache | None) -> OsvResult:
     age = _max_age(root, "osv")
     held = _held_osv_ecosystems(root)
     name = f"{osv_id}.json"
+    malware = bool(MAL_ID_RE.fullmatch(osv_id))
     for eco in held:
-        try:
-            handle = files.open_current(root, f"osv/{eco}", "all.zip")
-        except (FileNotFoundError, ValueError):
-            continue
-        with handle:
-            try:
-                with zipfile.ZipFile(handle) as archive:
-                    with archive.open(archive.getinfo(name)) as member:
-                        body = member.read(MAX_OSV_MEMBER_BYTES + 1)  # a larger member is cut and fails to parse
-                    record = json.loads(body)
-            except (KeyError, zipfile.BadZipFile, ValueError, OSError):
-                continue  # not in this zip, or this zip is unreadable: the next ecosystem may hold it
+        record = _osv_member(root, eco, name, cache)
         if not isinstance(record, dict) or record.get("id") != osv_id:
             continue
         try:
@@ -407,9 +463,9 @@ def get_osv(osv_id: str, *, home: Path | None = None) -> OsvResult:
         except (TypeError, ValueError, AttributeError, KeyError):
             continue  # upstream data of an unexpected shape costs this member, not the search
         info_ = _info(files.read_facts(root, f"osv/{eco}"), age)
-        return OsvResult(WITHDRAWN if advisory.withdrawn else FOUND, advisory, info_, eco, True)
+        return OsvResult(WITHDRAWN if advisory.withdrawn else FOUND, advisory, info_, eco, malware)
     reason = "no OSV ecosystem is held" if not held else f"not in the {len(held)} held OSV ecosystem(s)"
-    return OsvResult(NOT_FETCHED, None, DatasetInfo(None, None, None, None), None, True, reason)
+    return OsvResult(NOT_FETCHED, None, DatasetInfo(None, None, None, None), None, malware, reason)
 
 
 # ---------------------------------------------------------------------------------------------

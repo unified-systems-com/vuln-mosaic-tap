@@ -44,6 +44,38 @@ def validate_mal_id(value: object) -> str:
     return value
 
 
+# The Go vulnerability database's id, e.g. GO-2024-2687: held in OSV's Go ecosystem zip, one member per id.
+GO_ID_PATTERN = r"^GO-[0-9]{4}-[0-9]{1,9}$"
+GO_ID_RE = re.compile(GO_ID_PATTERN)
+
+# An Amazon Linux advisory id as Amazon writes it: ALAS-2024-1234, ALAS2-2026-3122, ALAS2023-2026-123, and the
+# extras forms such as ALAS2KERNEL-5.10-2026-123. Capitals, digits and dots between hyphens, a year, a number.
+# Other distributions' advisory ids are not accepted: no held source names them (req-vuln-mosaic-alias-4).
+ALAS_ID_PATTERN = r"^(?=.{1,80}$)ALAS[0-9A-Z.]{0,32}(-[0-9A-Z.]{1,32}){0,3}-[0-9]{4}-[0-9]{1,6}$"
+ALAS_ID_RE = re.compile(ALAS_ID_PATTERN)
+
+
+def validate_osv_id(value: object) -> str:
+    """Return ``value`` if it is an id read from the held OSV zips (``MAL-`` or ``GO-``), else raise ``ValueError``."""
+    if isinstance(value, str) and (MAL_ID_RE.fullmatch(value) or GO_ID_RE.fullmatch(value)):
+        return value
+    raise ValueError("not a MAL or GO id")
+
+
+def validate_grid_id(value: object) -> str:
+    """An id a grid vulnerability node may be keyed by and this plugin reads: everything ``validate_vuln_id``
+    takes, a Go vulnerability database id, or an Amazon Linux advisory id. Anything else raises ``ValueError``.
+
+    Wider than ``validate_vuln_id`` on purpose: the two added families are resolved from datasets already held
+    (req-vuln-mosaic-alias), never fetched per id, so the wanted files and the ``want`` command do not take them."""
+    if isinstance(value, str) and (GO_ID_RE.fullmatch(value) or ALAS_ID_RE.fullmatch(value)):
+        return value
+    try:
+        return validate_vuln_id(value)
+    except ValueError:
+        raise ValueError("not a CVE, GHSA, MAL, GO or ALAS id") from None
+
+
 def validate_vuln_id(value: object) -> str:
     """A CVE id, a GHSA id or an OSV malicious-package id; anything else raises ``ValueError``."""
     if isinstance(value, str) and (CVE_ID_RE.fullmatch(value) or GHSA_ID_RE.fullmatch(value) or MAL_ID_RE.fullmatch(value)):
@@ -52,14 +84,17 @@ def validate_vuln_id(value: object) -> str:
 
 
 def id_kind(value: str) -> str | None:
-    """``cve``, ``ghsa`` or ``osv`` for a well-formed id, else ``None``. ``osv`` ids have no wanted table:
-    OSV is held as whole ecosystem zips, so nothing is fetched per id."""
+    """``cve``, ``ghsa``, ``osv`` or ``advisory`` for a well-formed id, else ``None``. ``osv`` ids (``MAL-``,
+    ``GO-``) have no wanted table: OSV is held as whole ecosystem zips, so nothing is fetched per id. Nor have
+    ``advisory`` ids (``ALAS…``): they are resolved from the held CSAF documents."""
     if CVE_ID_RE.fullmatch(value):
         return "cve"
     if GHSA_ID_RE.fullmatch(value):
         return "ghsa"
-    if MAL_ID_RE.fullmatch(value):
+    if MAL_ID_RE.fullmatch(value) or GO_ID_RE.fullmatch(value):
         return "osv"
+    if ALAS_ID_RE.fullmatch(value):
+        return "advisory"
     return None
 
 

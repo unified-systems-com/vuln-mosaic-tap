@@ -17,8 +17,9 @@ from typing import Any
 
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
 from tap_plugin.vuln_mosaic.csaf_cvss import CsafCvss, CsafSourceError, open_csaf_cvss, ranked
-from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, facts_for, plan_patch
-from tap_plugin.vuln_mosaic.ids import validate_vuln_id
+from tap_plugin.vuln_mosaic.advisory_index import AdvisoryIndex
+from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, alias_cves, facts_for, plan_patch
+from tap_plugin.vuln_mosaic.ids import CVE_ID_RE, validate_grid_id
 from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED, run_cache
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
 from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, TRACKER_PLANS, Progress
@@ -27,10 +28,10 @@ from tap_plugin.vuln_mosaic.settings import Settings
 PAGE = 500  # nodes per read: each carries every enrichable field
 CHUNK = 50  # patches per atomic batch
 MAX_ROWS = 1_000_000
-LIST_FIELDS = frozenset({"cwes"})  # facts that are JSON lists
+LIST_FIELDS = frozenset({"cwes", "aliases"})  # facts that are JSON lists
 # What tap core's PATCH raises for a list value: it deep-merges every JSON field as if it were an object.
 LIST_PATCH_BUG = "has no attribute 'items'"
-LIST_NOTE = "grid write: cwes were not written, this grid's patch cannot take list values yet (needs the tap core fix); every other fact was"
+LIST_NOTE = "grid write: cwes and aliases were not written, this grid's patch cannot take list values yet (needs the tap core fix); every other fact was"
 BATCH_NAME = "vuln_mosaic enrichment"
 BATCH_DESCRIPTION = "Filled unobserved vulnerability facts from the local copies of public vulnerability data."
 
@@ -54,6 +55,9 @@ _SITE_TRACKER_UNPLANNED = "2f61"
 _SITE_TRACKER_SKIPPED_UNWRITABLE = "8a3b"
 _SITE_READ_STOPPED = "b888"
 _SITE_HELD_RATINGS_STOPPED = "4c65"
+_SITE_IDS_UNRESOLVED = "008b"
+_SITE_ADVISORY_DOCUMENTS_UNREAD = "b3c0"
+UNRESOLVED_NAMED = 20  # ids named in the one unresolved-ids warning, as the id read names its refused values
 
 
 def _problem(
@@ -302,16 +306,26 @@ def enrich_grid(
     read: set[str] = set()  # CVEs whose record was read this run (found or rejected): their withdrawals are known
     # The settings, KEV and EPSS are read once for the run, not once per node (VM-8): EPSS for each page of nodes,
     # in one pass of the scores file, so memory stays bounded by the page as the node read is.
-    ranks_csaf: dict[str, CsafCvss] = {"csaf": csaf} if csaf is not None else {}
+    extras: dict[str, Any] = {"csaf": csaf} if csaf is not None else {}
+    # A distribution advisory id is resolved from the CSAF documents held (req-vuln-mosaic-alias-4); with that source
+    # off there is nothing to resolve it from. Built on the first such id, at most once for the run.
+    advisories = AdvisoryIndex(home, settings) if settings.sources["csaf_vex"].enabled else None
+    if advisories is not None:
+        extras["advisories"] = advisories
+    unresolved: list[str] = []
     with run_cache(home) as cache, (csaf if csaf is not None else nullcontext()):
         for page in _pages(iter_nodes(settings, execute, out, progress), PAGE):
-            cache.prime_epss(row["vuln_id"] for row in page)
+            ids = [row["vuln_id"] for row in page if _is_grid_id(row["vuln_id"])]
+            # The CVE ids the page's other ids alias are primed with it, so their EPSS scores come from the page's one
+            # pass of the scores file (VM-8) and not one pass per node.
+            aliased = [cve for vuln_id in ids if not CVE_ID_RE.fullmatch(vuln_id) for cve in alias_cves(vuln_id, home, advisories=advisories)]
+            cache.prime_epss([*ids, *aliased])
             for node in page:
-                try:
-                    validate_vuln_id(node["vuln_id"])
-                except ValueError:
+                if not _is_grid_id(node["vuln_id"]):
                     continue  # reported once by the id read; nothing is looked up for it
-                found = facts(node["vuln_id"], home, precedence=precedence, **ranks_csaf)
+                found = facts(node["vuln_id"], home, precedence=precedence, **extras)
+                if getattr(found, "unresolved", False):
+                    unresolved.append(node["vuln_id"])
                 # compliance_core is a declared dependency (>= 0.9.5), so the rating type is always installed.
                 if node["type"] == rating_nodes.VULNERABILITY_TYPE and found.record_state in (FOUND, REJECTED):
                     read.add(node["vuln_id"])
@@ -349,6 +363,7 @@ def enrich_grid(
                 break
     if chunk:
         _write(chunk, batch, out, progress)
+    _report_unresolved(unresolved, advisories, out, progress)
     if read:
         try:
             held = held_cna_ratings(execute)
@@ -380,6 +395,38 @@ def enrich_grid(
     for tracker_source in TRACKER_PLANS:
         _add_tracker(tracker_source, settings, home, execute, out, progress)
     return out
+
+
+def _is_grid_id(value: object) -> bool:
+    try:
+        validate_grid_id(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _report_unresolved(unresolved: list[str], advisories: AdvisoryIndex | None, out: EnrichResult, progress: Progress) -> None:
+    """Say, once, which ids nothing held resolves (req-vuln-mosaic-alias-5): a GO id in no held OSV zip, an advisory
+    id no held CSAF document names. Warned and counted, not kept as a run problem: the dataset that would resolve
+    them may simply not be one this install holds, and the nodes are left exactly as they were."""
+    out.unresolved = len(unresolved)
+    progress.set("grid_write.ids_unresolved", len(unresolved))
+    if unresolved:
+        named = ", ".join(unresolved[:UNRESOLVED_NAMED])
+        more = f", and {len(unresolved) - UNRESOLVED_NAMED} more" if len(unresolved) > UNRESOLVED_NAMED else ""
+        _problem(
+            out, progress, _SITE_IDS_UNRESOLVED, "GRID_IDS_UNRESOLVED",
+            f"grid write: {len(unresolved)} id(s) are in no dataset held, so nothing was written to their nodes "
+            f"(a GO id needs the osv source's Go ecosystem; an ALAS id needs a held CSAF document that names it): {named}{more}",
+            keep=False,
+        )
+    if advisories is not None and advisories.unreadable:
+        _problem(
+            out, progress, _SITE_ADVISORY_DOCUMENTS_UNREAD, "ADVISORY_DOCUMENTS_UNREAD",
+            f"grid write: {advisories.unreadable} held CSAF document(s) could not be read while resolving advisory ids; "
+            "the advisories only they name were not resolved",
+            keep=False,
+        )
 
 
 def _open_csaf(settings: Settings, home: Path, precedence: Sequence[str], progress: Progress) -> CsafCvss | None:
