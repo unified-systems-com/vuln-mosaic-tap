@@ -279,6 +279,8 @@ def plan_from_store(
         execute, prefixes=(RATING_PREFIX,), stalled=lambda why: stalls.append((vex.RATINGS_STALLED, why))
     )
     add_ratings(out, records, observed, ratings, held.ids)
+    out.held_statements = {row["source_key"]: row for row in current}
+    out.held_ratings = dict(ratings)
     out.stalled = stalls  # named by the grid write: the claims not read are not withdrawn this run
     built = {
         "statements_built": out.written,

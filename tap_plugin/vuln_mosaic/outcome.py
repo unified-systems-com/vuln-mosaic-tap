@@ -43,6 +43,12 @@ class EnrichResult:
     ratings_withdrawn: int = 0
     vex_current: int = 0  # VEX statements written current this run (req-vuln-mosaic-csaf-vex)
     vex_withdrawn: int = 0
+    # Claims the grid already held exactly as planned, with their edges, and so not sent again (VM-22).
+    vex_unchanged: int = 0
+    ratings_unchanged: int = 0
+    # What is left to send, a source at a time: ``(label, claims)``, each claim a ``vex_delta.Claim``. The collector
+    # lands one document per source, so a refusal costs one source's claims and never another's.
+    batches: list[tuple[str, list[Any]]] = field(default_factory=list)
     alas_retirement_not_planned: bool = False  # the removed alas source's claims could not be read: scope partial
     csaf_vex_not_planned: bool = False  # the CSAF VEX plan could not be made: the statements scope is partial
     trackers_not_planned: list[str] = field(default_factory=list)  # distribution trackers whose plan could not be made

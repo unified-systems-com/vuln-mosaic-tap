@@ -379,6 +379,8 @@ def plan_from_store(tracker: str, home: Any, settings: Any, execute: vex.Execute
         execute, prefixes=(rating_prefix(tracker),), stalled=lambda why: stalls.append((vex.RATINGS_STALLED, why))
     )
     out = plan(tracker, claims, rated, observed, current, current_ratings, held.ids)
+    out.held_statements = {row["source_key"]: row for row in current}
+    out.held_ratings = dict(current_ratings)
     out.stalled = stalls  # named by the grid write: the claims not read are not withdrawn this run
     out.skipped_dne = dne
     built = {

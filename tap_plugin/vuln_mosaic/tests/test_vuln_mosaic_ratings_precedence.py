@@ -377,11 +377,15 @@ class TestTheCollectorSubmitsOnce:
     def test_one_batch_with_every_gathered_node(self, home, monkeypatch) -> None:
         from tap_plugin.vuln_mosaic.outcome import EnrichResult
 
+        from tap_plugin.vuln_mosaic import vex_delta
+
         enrich = EnrichResult()
         for n in range(3):
             node, edge = ratings.envelopes(ratings.Rating(f"cna:{ORG}:CVE-2099-000{n}", f"CVE-2099-000{n}", "x", "Low", None), f"r{n}")
             enrich.grift_nodes.append(node)
             enrich.grift_edges.append(edge)
+        # One source's claims are one document (VM-22: a document per source).
+        enrich.batches.append((gridwrite.CNA_RATINGS, vex_delta.claims_of([*enrich.grift_nodes, *enrich.grift_edges])))
         submitted, sealed = self._run(monkeypatch, home, enrich)
         assert len(submitted) == 1 and submitted[0][1] == {"on_rejection": "return"}
         batch = submitted[0][0]["batches"]
@@ -401,6 +405,9 @@ class TestTheCollectorSubmitsOnce:
         node, edge = ratings.envelopes(ratings.Rating(f"cna:{ORG}:{CVE}", CVE, "x", "Low", None), "r0")
         enrich.grift_nodes.append(node)
         enrich.grift_edges.append(edge)
+        from tap_plugin.vuln_mosaic import vex_delta
+
+        enrich.batches.append((gridwrite.CNA_RATINGS, vex_delta.claims_of([node, edge])))
         _, sealed = self._run(monkeypatch, home, enrich, errors=[SimpleNamespace(message="refused")])
         scopes = {(s["key"], s["status"]) for s in sealed.report["scopes"]}
         assert ("enrich", "complete") in scopes and ("statements", "failed") in scopes
