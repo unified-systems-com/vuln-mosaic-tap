@@ -41,12 +41,13 @@ directory, which core owns (`[data_directory]` in the manifest, `req-vuln-mosaic
 
 ### Nothing prunes the stores
 
-Nothing the plugin or an operator does removes a wanted id or a held record. Every vulnerability id the plugin has ever been asked for (an id on a grid node of a
-configured type, an id in a consumer's wanted file, an id a lookup missed) stays wanted, and its record stays held
-and is refreshed on every run, whether or not anything still asks for it. There is no prune command and no setting
-for one. The one exception is upstream's own: when the CVE list or the GitHub advisory database removes a record,
-the next run deletes the copy held (its id stays wanted). That is rare, so in practice the stores grow. This is
-a decision, not a gap (`req-vuln-mosaic-wanted-5`; Issue# 128 - vuln-mosaic-tap).
+Nothing prunes: no command or setting exists for it. Every vulnerability id the plugin has ever been asked for (an
+id on a grid node of a configured type, an id in a consumer's wanted file, an id a lookup missed) stays wanted, and
+its record stays held and is refreshed on every run, whether or not anything still asks for it.
+
+A run removes a held record in one case only, and that case is upstream's own: when the CVE list or the GitHub
+advisory database removes a record, the next run deletes the copy held (its id stays wanted). That is rare, so in
+practice the stores grow. This is a decision, not a gap (`req-vuln-mosaic-wanted-5`; Issue# 128 - vuln-mosaic-tap).
 
 What that means for sizing:
 
