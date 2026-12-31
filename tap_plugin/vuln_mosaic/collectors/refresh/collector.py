@@ -460,6 +460,7 @@ def _report_data(report: RunReport) -> dict[str, Any]:
                 "failed": report.enrich.failed,
                 "lists_deferred": report.enrich.lists_deferred,
                 "stopped_early": report.enrich.stopped_early,
+                "unresolved": report.enrich.unresolved,
                 "fields": report.enrich.fields,
                 "ratings_current": report.enrich.ratings_current,
                 "ratings_withdrawn": report.enrich.ratings_withdrawn,

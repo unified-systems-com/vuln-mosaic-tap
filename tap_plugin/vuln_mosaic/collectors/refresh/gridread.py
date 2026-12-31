@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from tap_plugin.vuln_mosaic.ids import validate_vuln_id
+from tap_plugin.vuln_mosaic.ids import validate_grid_id
 from tap_plugin.vuln_mosaic.outcome import GridRead
 from tap_plugin.vuln_mosaic.settings import Settings
 
@@ -32,7 +32,7 @@ def _query(entity_type: str, limit: int) -> str:
 def read_grid_ids(settings: Settings, execute: Execute | None = None) -> GridRead:
     """Every ``vuln_id`` on nodes of the configured types; a type that cannot be read is reported and skipped.
 
-    A value that is not exactly a CVE or GHSA id is dropped here and named (at most twenty), and does not
+    A value that is not exactly an id this plugin reads (``ids.validate_grid_id``) is dropped here and named (at most twenty), and does not
     count toward ``MAX_IDS``: malformed values must not squeeze real ids out of the bound."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute  # imported late: the refresh core stays Django-free
@@ -51,11 +51,11 @@ def read_grid_ids(settings: Settings, execute: Execute | None = None) -> GridRea
                 scanned += len(rows)
                 for value in values:
                     try:
-                        validate_vuln_id(value)
+                        validate_grid_id(value)
                     except ValueError:
                         refused += 1
                         if refused <= 20:
-                            result.problems.append(f"grid: not a CVE or GHSA id: {value[:80]!r}")
+                            result.problems.append(f"grid: not a CVE, GHSA, MAL, GO or ALAS id: {value[:80]!r}")
                         continue
                     if value not in seen:
                         if len(seen) >= MAX_IDS:
@@ -76,5 +76,5 @@ def read_grid_ids(settings: Settings, execute: Execute | None = None) -> GridRea
             result.problems.append(stop)
             break
     if refused > 20:
-        result.problems.append(f"grid: {refused - 20} more values were not CVE or GHSA ids")
+        result.problems.append(f"grid: {refused - 20} more values were not CVE, GHSA, MAL, GO or ALAS ids")
     return result

@@ -25,10 +25,17 @@ The rules, in one place:
 - A KEV or EPSS dataset past its staleness limit, or never checked, adds nothing: "not listed" read from an
   old catalog would be a false statement about today.
 - Withdrawn advisories and rejected records add nothing.
+- A node keyed by an id that is not a CVE id (a GitHub advisory, a Go vulnerability database id, an Amazon Linux
+  advisory) is resolved to the CVE ids it aliases, and its KEV and EPSS groups are looked up through those
+  (``req-vuln-mosaic-alias``). With several CVE aliases: KEV is listed when any of them is, with the details of the
+  one listed earliest; EPSS is the highest-scoring one's. No node field says which alias a group came from. Nothing
+  else is inherited from an alias: its title, CVSS and CWEs are claims about that CVE, not about this advisory.
+- ``aliases`` only grows: ids we hold that the node lacks are added after the ones it has, and none is removed.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,7 +43,7 @@ from typing import Any
 
 from tap_plugin.vuln_mosaic.advisories import ParsedAdvisory
 from tap_plugin.vuln_mosaic.csaf_cvss import CsafCvss, namespace_of
-from tap_plugin.vuln_mosaic.ids import CVE_ID_RE, GHSA_ID_RE, MAL_ID_RE
+from tap_plugin.vuln_mosaic.ids import ALAS_ID_RE, CVE_ID_RE, GHSA_ID_RE, GO_ID_RE, MAL_ID_RE
 from tap_plugin.vuln_mosaic.integrity import version_tuple
 from tap_plugin.vuln_mosaic.lookup import (
     FOUND,
@@ -56,7 +63,7 @@ from tap_plugin.vuln_mosaic.records import CISA_ADP, CnaRating, CvssMetric, Pars
 # Every node field this module may write. A node is read for exactly these.
 FIELDS = (
     "title", "description", "published_at", "cvss_score", "cvss_vector", "cvss_version", "cvss_source",
-    "cwes", "ssvc_exploitation", "ssvc_automatable", "ssvc_technical_impact", "ssvc_assessed_at",
+    "cwes", "aliases", "ssvc_exploitation", "ssvc_automatable", "ssvc_technical_impact", "ssvc_assessed_at",
     "kev", "kev_added", "kev_catalog_version", "kev_due_date", "kev_required_action", "kev_ransomware_use",
     "epss_score", "epss_percentile", "epss_date", "record_url", "record_updated_at",
 )  # fmt: skip
@@ -64,7 +71,9 @@ FIELDS = (
 CVSS_GROUP = ("cvss_score", "cvss_vector", "cvss_version", "cvss_source")
 KEV_GROUP = ("kev", "kev_added", "kev_catalog_version", "kev_due_date", "kev_required_action", "kev_ransomware_use")
 EPSS_GROUP = ("epss_score", "epss_percentile", "epss_date")
-_GROUPED = {*CVSS_GROUP, *KEV_GROUP, *EPSS_GROUP}
+#: Written by its own rule in ``plan_patch`` (it only grows), not by the fill rule.
+ALIASES = "aliases"
+_GROUPED = {*CVSS_GROUP, *KEV_GROUP, *EPSS_GROUP, ALIASES}
 MAX_TEXT = 20_000
 
 
@@ -79,6 +88,9 @@ class Facts:
     record_state: str | None = None
     # The CNA's own ratings from a FOUND record; None when the record was not read or has no CNA container.
     ratings: tuple[CnaRating, ...] | None = None
+    # True for an id of a family that is never fetched per id (GO, ALAS) when nothing held resolves it: the grid
+    # writer counts and names these instead of leaving them silent.
+    unresolved: bool = False
 
 
 def _clip(value: object) -> str | None:
@@ -189,10 +201,10 @@ def _cvss_facts(
             return
 
 
-def _kev_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
-    kev = get_kev(cve_id, home=home)
+def _kev_values(kev: Any) -> dict[str, Any]:
+    """The KEV group one lookup result gives, or ``{}`` when it may say nothing."""
     if kev.state not in (LISTED, NOT_LISTED) or kev.dataset.stale is not False:
-        return  # never read, never checked, or past its limit: say nothing
+        return {}  # never read, never checked, or past its limit: say nothing
     version = kev.dataset.source_version
     values: dict[str, Any] = {"kev": kev.state == LISTED}
     if version:
@@ -204,24 +216,54 @@ def _kev_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
             kev_required_action=_clip(kev.entry.get("requiredAction")),
             kev_ransomware_use=_clip(kev.entry.get("knownRansomwareCampaignUse")),
         )
-    facts.values.update({k: v for k, v in values.items() if v is not None})
+    return {k: v for k, v in values.items() if v is not None}
+
+
+def _kev_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
+    facts.values.update(_kev_values(get_kev(cve_id, home=home)))
+
+
+def _epss_values(epss: Any) -> dict[str, Any]:
+    """The EPSS group one lookup result gives, or ``{}`` when it may say nothing."""
+    if epss.state != SCORED or epss.dataset.stale is not False or epss.epss is None or epss.percentile is None:
+        return {}  # the group is written whole: a score without its percentile would leave a mixed observation
+    day = _day(epss.score_date)
+    if day is None:
+        return {}  # an undated score cannot be compared with the node's, so it is not written
+    return {"epss_score": epss.epss, "epss_percentile": epss.percentile, "epss_date": day}
 
 
 def _epss_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
-    epss = get_epss(cve_id, home=home)
-    if epss.state != SCORED or epss.dataset.stale is not False or epss.epss is None or epss.percentile is None:
-        return  # the group is written whole: a score without its percentile would leave a mixed observation
-    day = _day(epss.score_date)
-    if day is None:
-        return  # an undated score cannot be compared with the node's, so it is not written
-    facts.values.update({"epss_score": epss.epss, "epss_percentile": epss.percentile, "epss_date": day})
+    facts.values.update(_epss_values(get_epss(cve_id, home=home)))
 
 
-def _advisory_facts(ghsa_id: str, home: Path | None, facts: Facts) -> None:
+def _alias_facts(aliases: Sequence[str], cve_ids: Sequence[str], home: Path | None, facts: Facts) -> None:
+    """What a node keyed by a non-CVE id takes from the ids it aliases (``req-vuln-mosaic-alias-1``, ``-2``).
+
+    ``aliases`` is written as given. KEV and EPSS are looked up for each CVE alias under the rules a CVE node's own
+    are: a dataset never read, never checked or past its limit says nothing, so ``kev`` is never false by default.
+    KEV: listed when any alias is, with the details of the alias listed earliest (the lower id breaks a tie); not
+    listed only when the catalog was read and lists none of them. EPSS: the highest-scoring alias's group (the
+    lower id breaks a tie). Nothing else of an alias is taken."""
+    listed = [a for a in dict.fromkeys(aliases) if isinstance(a, str) and a.strip()]
+    if listed:
+        facts.values[ALIASES] = listed
+    cve_ids = tuple(dict.fromkeys(cve_ids))  # an advisory may list one CVE twice; it is one candidate
+    kev = [(cve_id, values) for cve_id in cve_ids if (values := _kev_values(get_kev(cve_id, home=home)))]
+    if kev:
+        named = [(values.get("kev_added") or "9999-99-99", cve_id, values) for cve_id, values in kev if values["kev"]]
+        facts.values.update(min(named)[2] if named else kev[0][1])
+    epss = [(-values["epss_score"], cve_id, values) for cve_id in cve_ids if (values := _epss_values(get_epss(cve_id, home=home)))]
+    if epss:
+        facts.values.update(min(epss)[2])
+
+
+def _advisory_facts(ghsa_id: str, home: Path | None, facts: Facts) -> ParsedAdvisory | None:
+    """The held advisory's own facts; returns it, or None when it is not held or is withdrawn."""
     result = get_ghsa(ghsa_id, home=home, queue=False)
     advisory: ParsedAdvisory | None = result.advisory
     if result.state != FOUND or advisory is None:
-        return  # not held, or withdrawn: a withdrawn advisory is not presented as live
+        return None  # not held, or withdrawn: a withdrawn advisory is not presented as live
     values: dict[str, Any] = {
         "title": _clip(advisory.summary),
         "description": _clip(advisory.details),
@@ -232,33 +274,59 @@ def _advisory_facts(ghsa_id: str, home: Path | None, facts: Facts) -> None:
     }
     values.update(_score(advisory.best_cvss, "GitHub advisory"))
     facts.values.update({k: v for k, v in values.items() if v is not None})
+    return advisory
 
 
 MALWARE_CWE = "CWE-506"  # Embedded Malicious Code: OSV's MAL- records carry no CWE; this is our mapping for the kind
 
 
-def _osv_facts(osv_id: str, home: Path | None, facts: Facts) -> None:
+def _osv_facts(osv_id: str, home: Path | None, facts: Facts) -> ParsedAdvisory | None:
+    """The held OSV record's own facts; returns it, or None when it is not held or is withdrawn.
+
+    A ``MAL-`` record with no CWE is given CWE-506, our mapping for the kind. A ``GO-`` record with none is given
+    none: it is a vulnerability, not a malicious package (``req-vuln-mosaic-alias-3``)."""
     result = get_osv(osv_id, home=home)
     advisory = result.advisory
     if result.state != FOUND or advisory is None:
-        return  # not held, or withdrawn: a withdrawn advisory is not presented as live
+        return None  # not held, or withdrawn: a withdrawn advisory is not presented as live
+    malware = bool(MAL_ID_RE.fullmatch(osv_id))
     values: dict[str, Any] = {
         "title": _clip(advisory.summary),
         "description": _clip(advisory.details),
         "published_at": _clip(advisory.published),
         "record_updated_at": _clip(advisory.modified),
-        "record_url": f"https://osv.dev/vulnerability/{osv_id}",
-        "cwes": list(advisory.cwe_ids) or [MALWARE_CWE],
+        "record_url": f"https://osv.dev/vulnerability/{osv_id}" if malware else f"https://pkg.go.dev/vuln/{osv_id}",
+        "cwes": (list(advisory.cwe_ids) or [MALWARE_CWE]) if malware else (list(advisory.cwe_ids) or None),
     }
     facts.values.update({k: v for k, v in values.items() if v is not None})
+    return advisory
 
 
-def facts_for(vuln_id: str, home: Path | None = None, *, precedence: Sequence[str], csaf: CsafCvss | None = None) -> Facts:
+def alias_cves(vuln_id: str, home: Path | None = None, *, advisories: Any = None) -> tuple[str, ...]:
+    """The CVE ids ``vuln_id`` aliases, by what is held; ``()`` for a CVE id, a ``MAL-`` id, or anything unresolved.
+
+    The grid writer asks this for a page of nodes before their facts, so the EPSS scores of the aliases are read in
+    the page's one pass of the scores file. ``advisories`` is the run's ``advisory_index.AdvisoryIndex``."""
+    if GHSA_ID_RE.fullmatch(vuln_id):
+        result = get_ghsa(vuln_id, home=home, queue=False)
+        return result.advisory.cve_ids if result.state == FOUND and result.advisory is not None else ()
+    if GO_ID_RE.fullmatch(vuln_id):
+        found = get_osv(vuln_id, home=home)
+        return found.advisory.cve_ids if found.state == FOUND and found.advisory is not None else ()
+    if ALAS_ID_RE.fullmatch(vuln_id) and advisories is not None:
+        return tuple(advisories.cves(vuln_id))
+    return ()
+
+
+def facts_for(
+    vuln_id: str, home: Path | None = None, *, precedence: Sequence[str], csaf: CsafCvss | None = None, advisories: Any = None
+) -> Facts:
     """Everything the local datasets hold about ``vuln_id`` that a node could carry. Reads, never writes.
 
     ``precedence`` is the run configuration's ``cvss_source_precedence``, required: nothing defaults it (`-13`).
     ``csaf`` reads the publishers it ranks as ``CSAF:<namespace>`` (``csaf_cvss.open_csaf_cvss``); required when it
-    ranks one."""
+    ranks one. ``advisories`` is the run's ``advisory_index.AdvisoryIndex``, which resolves a distribution advisory
+    id to its CVEs; without one such an id is unresolved."""
     facts = Facts()
     if CVE_ID_RE.fullmatch(vuln_id):
         parsed = _cve_facts(vuln_id, home, facts)
@@ -266,9 +334,23 @@ def facts_for(vuln_id: str, home: Path | None = None, *, precedence: Sequence[st
         _kev_facts(vuln_id, home, facts)
         _epss_facts(vuln_id, home, facts)
     elif GHSA_ID_RE.fullmatch(vuln_id):
-        _advisory_facts(vuln_id, home, facts)
+        advisory = _advisory_facts(vuln_id, home, facts)
+        if advisory is not None:
+            _alias_facts(advisory.aliases, advisory.cve_ids, home, facts)
     elif MAL_ID_RE.fullmatch(vuln_id):
         _osv_facts(vuln_id, home, facts)
+    elif GO_ID_RE.fullmatch(vuln_id):
+        record = _osv_facts(vuln_id, home, facts)
+        if record is None:
+            facts.unresolved = True
+        else:
+            _alias_facts(record.aliases, record.cve_ids, home, facts)
+    elif ALAS_ID_RE.fullmatch(vuln_id):
+        cve_ids = tuple(advisories.cves(vuln_id)) if advisories is not None else ()
+        if cve_ids:
+            _alias_facts(cve_ids, cve_ids, home, facts)
+        else:
+            facts.unresolved = True
     return facts
 
 
@@ -327,6 +409,27 @@ def _same(held: object, ours: object) -> bool:
     return held == ours
 
 
+def _grown_aliases(held: object, ours: object) -> list[str] | None:
+    """The alias list to write, or None for no change (``req-vuln-mosaic-alias-1``).
+
+    A node with none takes ours as listed. A node with a list keeps every id it has, in its order, and gains the ids
+    of ours it lacks: an advisory is often published before its CVE is assigned, and another producer's alias is not
+    ours to drop. A held value that is not a list of strings is left alone: it cannot be merged safely."""
+    if not isinstance(ours, list) or not ours:
+        return None
+    if held is None:
+        return list(ours)
+    if isinstance(held, str):
+        try:
+            held = json.loads(held)  # a list read back through Gryphon may be its JSON text
+        except ValueError:
+            return None
+    if not isinstance(held, list) or not all(isinstance(item, str) for item in held):
+        return None
+    missing = [item for item in ours if item not in held]
+    return [*held, *missing] if missing else None
+
+
 def plan_patch(
     current: Mapping[str, Any], facts: Mapping[str, Any], *, overwrite_sources: Collection[str] = ()
 ) -> dict[str, Any]:
@@ -344,6 +447,9 @@ def plan_patch(
         patch.update({name: facts[name] for name in CVSS_GROUP if name in facts})
     else:
         patch.update(_cvss_overwrite(current, facts, overwrite_sources))
+    grown = _grown_aliases(current.get(ALIASES), facts.get(ALIASES))
+    if grown is not None:
+        patch[ALIASES] = grown
     if "kev" in facts and _group_may_move(current, KEV_GROUP, "kev_catalog_version", facts.get("kev_catalog_version"), _newer_version):
         group = {name: facts[name] for name in KEV_GROUP if name in facts}
         # The group is one observation of one catalog: a detail this catalog does not carry (a delisting,

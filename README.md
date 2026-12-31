@@ -61,6 +61,16 @@ Two sources read the distributions' own per-release status for each CVE the grid
 
 The tracker's own word (`deferred`, `ignored`, `postponed`, `no-dsa`, ...) is kept beside the OpenVEX status. That is how a reviewer tells "waiting on a fix" from "never" from "not affected". **Upgrade order:** these sources need compliance_core 0.9.11 or later. Upgrade compliance_core first.
 
+## Nodes keyed by an advisory id
+
+A vulnerability node whose id is a GitHub advisory (`GHSA-…`), a Go vulnerability database id (`GO-YYYY-N`) or an Amazon Linux advisory (`ALAS…`) is resolved to the CVE ids it aliases, from data already held. The node's `aliases` gain those ids (ids already there are kept), and its KEV and EPSS fields are filled through them: listed in KEV when any alias is, with the details of the alias listed earliest, and the EPSS group of the highest-scoring alias. No title, CVSS or CWE is copied from an alias CVE. Nothing is fetched for this.
+
+- A `GO-` id needs the `osv` source with the `Go` ecosystem enabled.
+- An `ALAS…` id needs `csaf_vex` enabled with the Amazon Linux feed, and resolves only through the documents held, which are fetched for the CVEs on the grid. An advisory none of whose CVEs is on the grid as its own node is not resolved.
+- Ids that nothing held resolves are left alone, counted (`unresolved`) and named in one warning per run.
+
+The spec is `req-vuln-mosaic-alias`.
+
 ## Configuring the refresh
 
 `vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 4. The three settings below are required, and nothing defaults any of them. A fourth, `max_nodes_per_run`, is optional: leave it out and a run patches every vulnerability node it can, a batch at a time; set it and a run stops after patching that many and leaves the rest for the next run. Up to v0.14.5 this limit was `grid.enrich.max_nodes_per_run` in `settings.json` with a default of 2000; a `settings.json` that still names it is refused, so remove that line (and set `max_nodes_per_run` in the run configuration if you want a limit):
