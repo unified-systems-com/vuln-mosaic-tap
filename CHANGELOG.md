@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.5](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.4...v0.15.5) (2026-12-31)
+
+
+### Bug Fixes
+
+* **statements:** a withdrawal travels with its replacement; edges counted per type ([6415d21](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/6415d21a6a8f9a5cf9c5ad583cd5164622c8d1ec))
+* **statements:** send only the claims the grid does not hold, a document per source ([f590ec9](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f590ec9c484611dfce7755492c6dd000248b98c6))
+* **statements:** send only the claims the grid does not hold, a document per source ([ac50c9f](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ac50c9f32bdd40e492b0db75bd8f8a66b47cad8e))
+
 ## [0.15.4](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.3...v0.15.4) (2026-12-31)
 
 
