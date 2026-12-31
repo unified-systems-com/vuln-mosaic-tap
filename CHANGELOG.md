@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.7](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.6...v0.14.7) (2026-12-31)
+
+
+### Features
+
+* **enrich:** nodes keyed by a GHSA, GO or ALAS id get aliases, KEV and EPSS through the CVEs they alias ([8c1a8aa](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8c1a8aa2de38a0f24ec93dc587b4a20fd2cebe49))
+* **enrich:** nodes keyed by a GHSA, GO or ALAS id get aliases, KEV and EPSS through the CVEs they alias ([a89ce40](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a89ce40d2365375832549eb96b68d25819227970))
+
 ## [0.14.6](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.5...v0.14.6) (2026-12-31)
 
 
