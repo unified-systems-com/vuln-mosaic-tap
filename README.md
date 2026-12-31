@@ -39,24 +39,26 @@ directory, which core owns (`[data_directory]` in the manifest, `req-vuln-mosaic
 (`TAP_PLUGIN_DATA_ROOT`; TAP's own compose files enable one) or boot refuses, naming this plugin. There is no
 `VULN_MOSAIC_HOME` any more.
 
-### The stores only grow
+### Nothing prunes the stores
 
-Nothing removes a record. Every vulnerability id the plugin has ever been asked for (an id on a grid node of a
+Nothing the plugin or an operator does removes a wanted id or a held record. Every vulnerability id the plugin has ever been asked for (an id on a grid node of a
 configured type, an id in a consumer's wanted file, an id a lookup missed) stays wanted, and its record stays held
 and is refreshed on every run, whether or not anything still asks for it. There is no prune command and no setting
-for one; the only records that go are those the CVE list or the GitHub advisory database itself removed. This is
+for one. The one exception is upstream's own: when the CVE list or the GitHub advisory database removes a record,
+the next run deletes the copy held (its id stays wanted). That is rare, so in practice the stores grow. This is
 a decision, not a gap (`req-vuln-mosaic-wanted-5`; Issue# 128 - vuln-mosaic-tap).
 
 What that means for sizing:
 
-- Disk follows the number of distinct ids ever wanted, not the number the grid holds today. Each id is one gzipped
-  record in each enabled per-record store (`cvelist`, `ghsa`, and `nvd` when on). On a grid whose vulnerabilities
-  turn over, plan the plugin data volume for the total seen over time.
+- Disk follows the number of distinct ids ever wanted, not the number the grid holds today. Each store takes the
+  ids of its own kind and holds one gzipped record for each that its upstream publishes: a CVE id in `cvelist`,
+  and in `nvd` when that source is on; a GHSA id in `ghsa`. On a grid whose vulnerabilities turn over, plan the
+  plugin data volume for the total seen over time.
 - All run configurations of the refresh collector share the one data directory, so the stores hold the union of
   what every configuration's types have ever held.
-- With `nvd` on, every id also gets an NVD record, and NVD is the slow source: a newly wanted id is asked for at up
-  to 100 ids per request, one request per 6.5 seconds without an API key. A first run over 100,000 new ids is
-  1,000 requests, about 1 hour 50 minutes for NVD alone. Records already held are kept current by NVD's
+- With `nvd` on, every wanted CVE id is also asked of NVD, and NVD is the slow source: CVE ids not yet held are
+  asked for at up to 100 ids per request, one request per 6.5 seconds without an API key. A first run over
+  100,000 new CVE ids is 1,000 requests, about 1 hour 50 minutes for NVD alone. Records already held are kept current by NVD's
   last-modified window and are not asked for one by one again.
 
 ## Runs and their report (tap 0.6.4 on)
