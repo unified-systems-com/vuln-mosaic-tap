@@ -76,7 +76,8 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
             refused = str(exc)
             ctx.progress.warn(_SITE_REFUSED, "UBUNTU_TRACKER_REFUSED", refused, {"cve": cve_id})
             break
-    _say_once(ctx, answers)
+    if refused is None:  # a refusal ended the run on a request of another kind: "all requests" would be untrue
+        _say_once(ctx, answers)
     if refused is None and not counts["failed"] and not counts["quarantined"]:
         now = to_iso(ctx.now())
         with store.transaction():
