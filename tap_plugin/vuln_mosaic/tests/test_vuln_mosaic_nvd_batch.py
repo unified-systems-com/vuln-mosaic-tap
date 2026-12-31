@@ -203,7 +203,7 @@ def test_the_fill_never_replaces_a_cwe_list_the_node_has(home) -> None:
     empty = dict.fromkeys(FIELDS)
     assert plan_patch(empty, facts)["cwes"] == ["CWE-362"]
     assert "cwes" not in plan_patch({**empty, "cwes": ["CWE-1"]}, facts)
-    assert "cwes" not in plan_patch({**empty, "cwes": []}, facts), "an empty list is an observation, as for every fact"
+    assert plan_patch({**empty, "cwes": []}, facts)["cwes"] == ["CWE-362"], "an empty list names no CWE: unobserved (VM-24)"
 
 
 # --- the notice --------------------------------------------------------------------------------
@@ -224,3 +224,39 @@ def test_the_panel_shows_nvds_notice_exactly_when_it_shows_nvd_data(home) -> Non
     assert context["nvd"]["cwes"] == ["CWE-362"] and context["nvd"]["notice"] == NVD_NOTICE
     assert "NVD analysis" in html and NVD_NOTICE in html and "CWE-362" in html
     assert any(row["label"] == "NVD" for row in context["datasets"])
+
+
+# --- an empty cwes list is unobserved (VM-24, vuln-mosaic-tap#141) ------------------------------
+
+
+@pytest.mark.spec("req-vuln-mosaic-nvd-12")
+def test_a_record_naming_no_cwe_writes_no_cwe_list(home) -> None:
+    """A problem-type block that names no CWE id is not a CWE list: nothing is written, so the node stays
+    unobserved and a later source may fill it."""
+    hold(home, "cvelist", "PUBLISHED", cve_record())  # problem types naming no CWE; no NVD object held
+    facts = facts_for(CVE, home, precedence=ORDER).values
+    assert "cwes" not in facts
+    assert "cwes" not in plan_patch(dict.fromkeys(FIELDS), facts)
+
+
+@pytest.mark.spec("req-vuln-mosaic-nvd-12")
+def test_an_empty_cwe_list_on_a_node_is_filled_by_nvd(home) -> None:
+    """The node an earlier run left with ``cwes: []`` (before NVD analysed the CVE, or before the source was on) is
+    filled once NVD holds a CWE. The grid may hand a list back as its JSON text, so both forms are unobserved."""
+    hold(home, "cvelist", "PUBLISHED", cve_record())
+    hold(home, "nvd", "Analyzed", nvd_object(weakness("Primary", "CWE-287")))
+    facts = facts_for(CVE, home, precedence=ORDER).values
+    empty = dict.fromkeys(FIELDS)
+    assert plan_patch({**empty, "cwes": []}, facts)["cwes"] == ["CWE-287"]
+    assert plan_patch({**empty, "cwes": "[]"}, facts)["cwes"] == ["CWE-287"]
+    assert "cwes" not in plan_patch({**empty, "cwes": ["CWE-1"]}, facts), "a list that names a CWE is kept"
+    assert "cwes" not in plan_patch({**empty, "cwes": '["CWE-1"]'}, facts)
+
+
+@pytest.mark.spec("req-vuln-mosaic-nvd-12")
+def test_nvd_placeholders_alone_leave_an_empty_list_as_it_is(home) -> None:
+    hold(home, "cvelist", "PUBLISHED", cve_record())
+    hold(home, "nvd", "Analyzed", nvd_object(weakness("Primary", "NVD-CWE-noinfo"), weakness("Secondary", "NVD-CWE-Other")))
+    facts = facts_for(CVE, home, precedence=ORDER).values
+    assert "cwes" not in facts, "NVD-CWE-noinfo and NVD-CWE-Other are not CWE ids"
+    assert "cwes" not in plan_patch({**dict.fromkeys(FIELDS), "cwes": []}, facts)
