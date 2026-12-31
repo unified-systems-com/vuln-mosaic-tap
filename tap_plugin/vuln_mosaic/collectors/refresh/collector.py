@@ -549,7 +549,9 @@ def _submit_statements(ctx: CollectionContext, report: RunReport, progress: Prog
             _SITE_STATEMENTS_REJECTED, "STATEMENTS_BATCH_REJECTED", f"The issuer ratings and VEX statements were not written: {text}"
         )
         progress.end(STATEMENTS, FAILED, reason="statements_rejected", message=text)
+        report.statements = f"failed: {text}"
     else:
+        report.statements = f"partial: {refused} claim(s) were refused and {landed} landed"
         progress.end(
             STATEMENTS, PARTIAL, reason="statements_refused",
             message=f"{refused} claim(s) were refused and {landed} landed: {text}"[:400],

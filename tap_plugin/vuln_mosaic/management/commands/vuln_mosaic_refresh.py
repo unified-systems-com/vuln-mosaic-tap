@@ -1,7 +1,9 @@
 """Run one refresh now, in this process (req-vuln-mosaic-refresh): manage.py vuln_mosaic_refresh.
 
-The scheduled collector does the same work hourly; this is for priming a stack after writing a wanted
-file. It takes the same writer lock, so it refuses while a scheduled run holds it.
+This refreshes the local copies only: it reads no grid and writes none. The scheduled collector is the path
+that does both, so a source that works only from the grid's vulnerability ids (csaf_vex, ubuntu_cve_tracker)
+fetches nothing here, and the command says so by name and does not end clean (VM-23). It is for priming a stack
+after writing a wanted file. It takes the same writer lock, so it refuses while a scheduled run holds it.
 """
 
 from __future__ import annotations
@@ -16,7 +18,11 @@ from tap_plugins import PluginDataDirectoryError
 
 
 class Command(BaseCommand):
-    help = "Refresh every enabled vuln_mosaic source once and print each source's outcome."
+    help = (
+        "Refresh the local copies of every enabled vuln_mosaic source once and print each source's outcome. "
+        "Reads no grid: sources that work from the grid's vulnerability ids are named as not served; "
+        "run the vuln_mosaic:refresh collector for those."
+    )
 
     def add_arguments(self, parser) -> None:  # type: ignore[no-untyped-def]
         parser.add_argument(
@@ -38,6 +44,8 @@ class Command(BaseCommand):
             raise CommandError("another refresh holds the writer lock; try again shortly") from None
         for outcome in report.outcomes:
             self.stdout.write(outcome.line())
+        for note in report.grid_notes():
+            self.stdout.write(note)
         for note in report.wanted_problems:
             self.stderr.write(note)
         self.stdout.write(report.summary())
