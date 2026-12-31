@@ -115,8 +115,8 @@ class _Listing(HTMLParser):
             self._data_cells += 1
         elif tag == "a" and self.rows and ("ls-blob" in classes or "ls-dir" in classes):
             links = self.rows[-1]
-            assert links is not None
-            links.append(given.get("href") or "")
+            if links is not None:  # the open row is always a list; only a finished header row is None
+                links.append(given.get("href") or "")
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "table" and self._depth:
