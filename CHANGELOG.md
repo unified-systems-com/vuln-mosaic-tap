@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.7](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.6...v0.15.7) (2026-12-31)
+
+
+### Bug Fixes
+
+* **ubuntu-tracker:** say once when every request failed the same way ([6dc3bcf](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/6dc3bcfa8627609ea21709bab887f920e153f5dc))
+
 ## [0.15.6](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.5...v0.15.6) (2026-12-31)
 
 
