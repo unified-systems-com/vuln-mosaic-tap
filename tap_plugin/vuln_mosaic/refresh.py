@@ -16,7 +16,16 @@ from tap_plugin.vuln_mosaic.fetch import Fetcher
 from tap_plugin.vuln_mosaic.gitops import Git
 from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.locking import writer_lock
-from tap_plugin.vuln_mosaic.outcome import EnrichResult, GridRead, RunContext, RunReport, SourceOutcome
+from tap_plugin.vuln_mosaic.outcome import (
+    GRID_READ_FAILED,
+    GRID_READ_OFF,
+    NO_GRID_READER,
+    EnrichResult,
+    GridRead,
+    RunContext,
+    RunReport,
+    SourceOutcome,
+)
 from tap_plugin.vuln_mosaic.progress import COMPLETE, FAILED, GRID_READ, PARTIAL, Progress, source_phase
 from tap_plugin.vuln_mosaic.settings import Settings, load_settings, run_grid
 from tap_plugin.vuln_mosaic.sources import (
@@ -166,6 +175,7 @@ def _read_grid(
 ) -> tuple[str, ...]:
     """Ask the grid which vulnerabilities it holds. Any failure is reported and the run carries on without."""
     if reader is None or not run_grid(settings).enabled:  # no reader: a caller that does no grid work (the command)
+        report.grid_unread = NO_GRID_READER if reader is None else GRID_READ_OFF
         return ()
     progress.begin(GRID_READ, "Reading the vulnerability ids the grid holds.")
     try:
@@ -175,6 +185,7 @@ def _read_grid(
         report.grid_problems.append(note)
         progress.warn(_SITE_GRID_UNREADABLE, "GRID_READ_PROBLEM", note)
         progress.end(GRID_READ, FAILED, reason="grid_read_failed", message=note)
+        report.grid_unread = GRID_READ_FAILED
         return ()
     report.grid_problems.extend(read.problems)
     report.grid_ids = len(read.ids)

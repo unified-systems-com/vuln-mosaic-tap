@@ -102,6 +102,16 @@ class RunContext:
     csaf_max_concurrent_requests: int | None = None  # what the run says while it runs (req-vuln-mosaic-refresh-progress)
 
 
+#: Why a run read no vulnerability ids from the grid (``RunReport.grid_unread``).
+NO_GRID_READER = "this command reads no grid; a run of the vuln_mosaic:refresh collector does"
+GRID_READ_OFF = "the run configuration has the grid read off"
+GRID_READ_FAILED = "the grid read failed"
+#: Sources that work only from this run's grid ids: with no grid read they fetch nothing at all.
+GRID_ONLY_SOURCES = ("csaf_vex", "ubuntu_cve_tracker")
+#: Sources that add the grid's ids to the wanted list: with no grid read they serve the wanted list alone.
+GRID_FED_SOURCES = ("cvelist", "ghsa", "nvd")
+
+
 @dataclass
 class RunReport:
     outcomes: list[SourceOutcome] = field(default_factory=list)
@@ -110,6 +120,26 @@ class RunReport:
     grid_ids: int = 0  # ids the grid supplied this run
     enrich: EnrichResult | None = None
     grid_problems: list[str] = field(default_factory=list)
+    # Why no vulnerability id was read from the grid this run; empty when the grid was read (VM-23).
+    grid_unread: str = ""
+    # How the statements write ended when it did not land whole: "partial: ..." or "failed: ..."; empty otherwise.
+    statements: str = ""
+
+    def _ran(self, names: tuple[str, ...]) -> list[str]:
+        return [o.source for o in self.outcomes if o.source in names and not o.skipped]
+
+    @property
+    def unserved_sources(self) -> list[str]:
+        """Enabled sources that fetched nothing because the run read no grid (VM-23)."""
+        return self._ran(GRID_ONLY_SOURCES) if self.grid_unread else []
+
+    def grid_notes(self) -> list[str]:
+        """One line per enabled source the missing grid read cost something, saying what and why."""
+        if not self.grid_unread:
+            return []
+        notes = [f"{s}: nothing fetched: {self.grid_unread}; this source works only from the grid's vulnerability ids" for s in self.unserved_sources]
+        notes += [f"{s}: served the wanted list only, no grid ids: {self.grid_unread}" for s in self._ran(GRID_FED_SOURCES)]
+        return notes
 
     @property
     def failed_sources(self) -> list[str]:
@@ -131,6 +161,8 @@ class RunReport:
             and not self.incomplete_sources
             and not self.stale_sources
             and not (self.enrich and self.enrich.broken)
+            and not self.unserved_sources
+            and not self.statements
         )
 
     def summary(self) -> str:
@@ -148,4 +180,8 @@ class RunReport:
             parts.append("stale: " + ", ".join(self.stale_sources))
         if self.enrich and self.enrich.broken:
             parts.append("grid write failed")
+        if self.unserved_sources:
+            parts.append("no grid read: " + ", ".join(self.unserved_sources) + " not served")
+        if self.statements:
+            parts.append("statements write " + self.statements)
         return "; ".join(parts)
