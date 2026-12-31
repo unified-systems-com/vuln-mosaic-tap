@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.0...v0.15.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* an entry longer than one read is read in doubling steps ([af82c75](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/af82c759ca91753d3fa8095be3440baa9d888a74))
+* read the Debian tracker file as a stream ([617fa90](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/617fa909da1fe6620da910fa681e54162e31b8cf))
+* read the Debian tracker file as a stream ([aa131c3](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/aa131c319145cfe210aa97d523ff8a6f7db65d11))
+
 ## [0.15.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.8...v0.15.0) (2026-12-31)
 
 
