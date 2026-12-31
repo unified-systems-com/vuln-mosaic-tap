@@ -308,7 +308,7 @@ class TestWarnings:
     def test_ratings_withdrawal_skipped(self, home, caplog, monkeypatch) -> None:
         from tap_plugin.vuln_mosaic.lookup import FOUND
 
-        monkeypatch.setattr(gridwrite, "held_cna_ratings", lambda execute: (_ for _ in ()).throw(RuntimeError("ratings down")))
+        monkeypatch.setattr(gridwrite, "held_cna_ratings", lambda *_: (_ for _ in ()).throw(RuntimeError("ratings down")))
         report, _ = _report()
         grid = Grid([_row(1, vuln_id="CVE-2021-44228")])
         gridwrite.enrich_grid(

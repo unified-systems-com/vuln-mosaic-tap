@@ -426,7 +426,7 @@ def test_nodes_sharing_one_id_across_a_page_boundary_are_all_read(home, monkeypa
 
 
 @pytest.mark.spec("req-vuln-mosaic-enrich-25")
-def test_a_read_that_does_not_advance_ends_instead_of_repeating(home, monkeypatch) -> None:
+def test_a_read_that_does_not_advance_ends_and_is_named(home, monkeypatch) -> None:
     monkeypatch.setattr(gridwrite, "PAGE", 2)
     calls: list[int] = []
 
@@ -437,10 +437,13 @@ def test_a_read_that_does_not_advance_ends_instead_of_repeating(home, monkeypatc
         return {"rows": [dict(_row(1)), dict(_row(2))]}  # the same full page whatever is asked
 
     grid = Grid([])
-    gridwrite.enrich_grid(
+    out = gridwrite.enrich_grid(
         run_settings({}), home, execute=execute, submit=as_submit(grid.batch), facts=_facts, overwrite_sources=(), precedence=LEGACY_ORDER
     )
     assert len(calls) == 2, "the page after the first is the same: the read ends there"
+    stalled = [p for p in out.problems if "the read stopped advancing after 4 nodes" in p]
+    assert len(stalled) == 1 and "later nodes were not read or enriched this run" in stalled[0], "a part read is never a clean run"
+    assert out.patched + out.unchanged + out.unresolved + out.failed <= 2, "the repeated page's nodes are not worked a second time"
 
 
 @pytest.mark.spec("req-vuln-mosaic-enrich-23")

@@ -302,6 +302,27 @@ class TestWithdrawal:
         out = _write(Grid([_node(CVE)], held=[_held(k) for k in keys]), _facts_with({CVE: (FOUND, ())}))
         assert out.ratings_withdrawn == 5 and not out.problems, "every held rating is read, and withdrawn"
 
+    def test_a_held_ratings_read_that_does_not_advance_ends_and_is_named(self, monkeypatch) -> None:
+        keys = [f"cna:{ORG}:{CVE}#{n}" for n in range(5)]
+        monkeypatch.setattr(gridwrite, "PAGE", 2)
+        grid = Grid([_node(CVE)], held=[_held(k) for k in keys])
+        asked: list[str] = []
+
+        def execute(query, inputs):
+            if ratings.RATING_TYPE not in query or "LIMIT 2" not in query:
+                return grid.execute(query, inputs)  # the nodes, and the other readers of ratings at their own page size
+            asked.append(inputs["after"])
+            return {"rows": [_held(keys[0]), _held(keys[1])]}  # the same full page whatever is asked
+
+        out = gridwrite.enrich_grid(
+            run_settings({}), None, execute=execute, submit=as_submit(grid.batch), facts=_facts_with({CVE: (FOUND, ())}),
+            overwrite_sources=(), precedence=("CNA",),
+        )  # fmt: skip
+        assert asked == ["", keys[1]], "the page after the first is the same: the read ends there"
+        stalled = [p for p in out.problems if "the read stopped advancing after 4 ratings" in p]
+        assert len(stalled) == 1 and "a rating not read is not withdrawn this run" in stalled[0]
+        assert out.ratings_withdrawn == 2, "the ratings that were read are withdrawn; the three not read are left"
+
     def test_an_unreadable_held_list_withdraws_nothing(self) -> None:
         grid = Grid([_node(CVE)])
 

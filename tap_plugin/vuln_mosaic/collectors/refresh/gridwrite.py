@@ -60,6 +60,8 @@ _SITE_CSAF_SOURCE_UNRESOLVED = "8e52"
 _SITE_TRACKER_UNPLANNED = "2f61"
 _SITE_TRACKER_SKIPPED_UNWRITABLE = "8a3b"
 _SITE_NODE_GONE = "37ed"
+_SITE_READ_STALLED = "f239"
+_SITE_RATINGS_READ_STALLED = "2817"
 _SITE_IDS_UNRESOLVED = "008b"
 _SITE_ADVISORY_DOCUMENTS_UNREAD = "b3c0"
 UNRESOLVED_NAMED = 20  # ids named in the one unresolved-ids warning, as the id read names its refused values
@@ -89,7 +91,8 @@ def _query(entity_type: str, limit: int) -> str:
 
 def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult, progress: Progress | None = None) -> Iterator[dict[str, Any]]:
     """Every node of the configured types, one page in memory at a time, with no bound of its own: the read goes on
-    until a page comes back short (req-vuln-mosaic-enrich-25). A type that cannot be read is named.
+    until a page comes back short (req-vuln-mosaic-enrich-25). A type that cannot be read is named, and so is a type
+    whose read stopped advancing (``GRID_WRITE_READ_STALLED``): its later nodes were not read this run.
 
     When no configured type can be read at all, the write phase has nothing to work on and is marked ``raised``."""
     progress = progress or Progress()
@@ -104,15 +107,25 @@ def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult, progress
                 scanned += len(rows)
                 progress.set("grid_write.nodes_read", scanned)
                 for row in rows:
-                    if isinstance(row, dict) and isinstance(row.get("eid"), str) and isinstance(row.get("vuln_id"), str):
-                        row["type"] = entity_type
-                        yield row
+                    if not (isinstance(row, dict) and isinstance(row.get("eid"), str) and isinstance(row.get("vuln_id"), str)):
+                        continue
+                    if (row["vuln_id"], row["eid"]) <= (after, eid):
+                        continue  # not past what was asked for: already read, never handed on twice
+                    row["type"] = entity_type
+                    yield row
                 last = rows[-1] if rows and isinstance(rows[-1], dict) else {}
                 key = (last.get("vuln_id"), last.get("eid"))
-                # A short page is the end. A full page whose last key is not a later one would be asked for again
-                # for ever, so it ends the type too: not a bound, the pager's own guard against a read that is not
-                # ordered as asked.
-                if len(rows) < PAGE or not isinstance(key[0], str) or not isinstance(key[1], str) or key <= (after, eid):
+                if len(rows) < PAGE:
+                    break  # a short page is the end
+                # A full page whose last key is not a later one would be asked for again for ever, so it ends the
+                # type: not a bound, the pager's own guard against a read that is not ordered as asked. It is said,
+                # because the nodes after it were not read and the run must not look whole.
+                if not isinstance(key[0], str) or not isinstance(key[1], str) or key <= (after, eid):
+                    _problem(
+                        out, progress, _SITE_READ_STALLED, "GRID_WRITE_READ_STALLED",
+                        f"grid write: {entity_type}: the read stopped advancing after {scanned} nodes (a full page ended at "
+                        f"{key[0]!r}, not past {after!r}); later nodes were not read or enriched this run",
+                    )
                     break
                 after, eid = key
         except Exception as exc:
@@ -216,22 +229,30 @@ def _rating_query(limit: int) -> str:
     )
 
 
-def held_cna_ratings(execute: Execute) -> Iterator[dict[str, dict[str, Any]]]:
+def held_cna_ratings(execute: Execute, stalled: Callable[[str], None] | None = None) -> Iterator[dict[str, dict[str, Any]]]:
     """This plugin's current CNA ratings on the grid, by source_key, a page at a time and with no bound of its own:
-    the read goes on until a page comes back short (req-vuln-mosaic-enrich-25). Raises when the grid cannot be read."""
-    after = ""
+    the read goes on until a page comes back short (req-vuln-mosaic-enrich-25). Raises when the grid cannot be read.
+    A read that stops advancing ends, and ``stalled`` is told why: the ratings after it were not read."""
+    after, scanned = "", 0
     while True:
         rows = execute(_rating_query(PAGE), {"source": rating_nodes.SOURCE, "state": rating_nodes.CURRENT, "after": after}).get("rows") or []
         held = {}
         for row in rows:
             key = row.get("source_key") if isinstance(row, dict) else None
-            if isinstance(key, str) and key.startswith("cna:"):
+            # A key not past what was asked for was already read: it is never handed on twice.
+            if isinstance(key, str) and key > after and key.startswith("cna:"):
                 held[key] = row
         if held:
             yield held
+        scanned += len(rows)
         last = rows[-1].get("source_key") if rows and isinstance(rows[-1], dict) else None
-        if len(rows) < PAGE or not isinstance(last, str) or last <= after:
-            break  # a short page is the end; a key that does not advance would be asked for again for ever
+        if len(rows) < PAGE:
+            break  # a short page is the end
+        if not isinstance(last, str) or last <= after:
+            # A key that does not advance would be asked for again for ever. It ends the read, and is said.
+            if stalled is not None:
+                stalled(f"the read stopped advancing after {scanned} ratings (a full page ended at {last!r}, not past {after!r})")
+            break
         after = last
 
 
@@ -374,7 +395,13 @@ def enrich_grid(
     if read:
         try:
             # A page at a time: a page's withdrawals need only the CVEs read and the ratings emitted this run.
-            for held in held_cna_ratings(execute):
+            for held in held_cna_ratings(
+                execute,
+                lambda why: _problem(
+                    out, progress, _SITE_RATINGS_READ_STALLED, "RATINGS_READ_STALLED",
+                    f"ratings: {why}; a rating not read is not withdrawn this run",
+                ),
+            ):
                 _withdraw(held, read, emitted, out, progress)
         except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
             _problem(
