@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.14.11](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.10...v0.14.11) (2026-12-31)
+
+
+### Bug Fixes
+
+* **refresh:** fit the missing-grid-read report to the 0.14 line ([f08d033](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f08d0335522d1b5314c02a7109230f98f79e2a21))
+* **refresh:** name each source a missing grid read cost (0.14 line) ([99e895a](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/99e895a8f291c0e44e2c5f42dd0979b54e5b82df))
+* **refresh:** name each source a missing grid read cost; the summary says so ([c77a4d6](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c77a4d6845768e6be06762073b285b9751691eb9))
+* **statements:** a withdrawal travels with its replacement; edges counted per type ([7beeb04](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/7beeb042d8526c5f64ad919f72267abcf837a578))
+* **statements:** fit the unchanged-claim skip to the 0.14 line ([307d0e0](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/307d0e05b3a7c3105db39ea420365827e128ff68))
+* **statements:** send only the claims the grid does not hold (0.14 line) ([d9c1df7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/d9c1df72aec99ed78739a0f41068daf7c76742e5))
+* **statements:** send only the claims the grid does not hold, a document per source ([eac1ffb](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/eac1ffbcc42d991cf3254f9f44ff5e47f4dce461))
+
+
+### Documentation
+
+* **spec:** the refresh command exits non-zero whenever the run is not clean ([f2a55b9](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f2a55b9b1914363862b9b0d892a265cfec5216f8))
+
 ## [0.14.10](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.9...v0.14.10) (2026-12-31)
 
 
