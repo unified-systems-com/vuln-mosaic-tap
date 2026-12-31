@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.15.6](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.5...v0.15.6) (2026-12-31)
+
+
+### Bug Fixes
+
+* **refresh:** name each source a missing grid read cost; the summary says so ([731c9c4](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/731c9c4ea33f53bf3800e07801369dc6ad8291d5))
+
+
+### Documentation
+
+* **spec:** the refresh command exits non-zero whenever the run is not clean ([13d561b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/13d561b307451623122a2d62705004955e5b8b9f))
+
 ## [0.15.5](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.4...v0.15.5) (2026-12-31)
 
 
