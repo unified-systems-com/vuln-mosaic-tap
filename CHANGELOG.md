@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.14.9](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.8...v0.14.9) (2026-12-31)
+
+
+### Bug Fixes
+
+* a table inside the Ubuntu listing table makes the page unread ([80b1a31](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/80b1a31b2a07a0c18a9a92913432a8f6e15fcfb4))
+* an empty cwes list is unobserved, so a CWE that NVD holds fills it ([65fcb2c](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/65fcb2c5b8382586dd95ba4d38d32f041b53c98e))
+* an empty cwes list is unobserved, so a CWE that NVD holds fills it (0.14 line) ([9431439](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/943143967656ec8d1cfd55e741bb72b87b8eb5b0))
+* an Ubuntu listing page that is not valid UTF-8 is unread ([4dc4618](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/4dc461880d6a52f5404b6c4c094e15ac772bf801))
+* offer HTTP/1.1 by ALPN so the Ubuntu CVE Tracker stops answering 421 ([c4ec272](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c4ec2724449bbc3e8ab8bcec8545fc7587f9c4b4))
+* offer HTTP/1.1 by ALPN so the Ubuntu CVE Tracker stops answering 421 (0.14 line) ([b57444c](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/b57444c0f67769c1860073781d3ad7afa5772322))
+* the listing parser states its row check without an assert ([564a370](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/564a3703f17aaec37a8745bf690bca90f98c5d55))
+* **ubuntu-tracker:** a listing page the parser cannot account for is unread ([c637242](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c6372423cd70d647675324ff6e80a737afc81f73))
+* **ubuntu-tracker:** a run a refusal stopped says nothing of all requests ([c11d4a4](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c11d4a4d3a2bc0d3dbfdb6a6728c838559783826))
+* **ubuntu-tracker:** read a listing with the standard HTML parser, every row accounted for ([4c3e2d2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/4c3e2d2ad922ab8e11b977b6251b71581cc4e1ae))
+* **ubuntu-tracker:** say once when every request failed the same way ([bdb9797](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/bdb979709c86aae9a2194684425b54379f735c28))
+
+
+### Performance Improvements
+
+* **ubuntu-tracker:** read the directory listings first (0.14 backport) ([dab73f0](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/dab73f0c46bae034ba7417ff5759fb4a8af83901))
+* **ubuntu-tracker:** read the directory listings first, ask only for files that exist ([ad077b8](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ad077b8a3b2a98674501f120fc608336efd2eab1))
+
 ## [0.14.8](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.7...v0.14.8) (2026-12-31)
 
 
