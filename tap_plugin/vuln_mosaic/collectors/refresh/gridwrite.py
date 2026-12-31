@@ -10,6 +10,7 @@ the nodes, calls it, and writes the result in small atomic batches.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import nullcontext
 from pathlib import Path
@@ -23,25 +24,30 @@ from tap_plugin.vuln_mosaic.ids import CVE_ID_RE, validate_grid_id
 from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED, run_cache
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
 from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, TRACKER_PLANS, Progress
-from tap_plugin.vuln_mosaic.settings import Settings
+from tap_plugin.vuln_mosaic.settings import Settings, run_grid
 
 PAGE = 500  # nodes per read: each carries every enrichable field
-CHUNK = 50  # patches per atomic batch
-MAX_ROWS = 1_000_000
-LIST_FIELDS = frozenset({"cwes", "aliases"})  # facts that are JSON lists
-# What tap core's PATCH raises for a list value: it deep-merges every JSON field as if it were an object.
-LIST_PATCH_BUG = "has no attribute 'items'"
-LIST_NOTE = "grid write: cwes and aliases were not written, this grid's patch cannot take list values yet (needs the tap core fix); every other fact was"
+CHUNK = 50  # patches per GRIFT document: one batch, landed or refused whole
+NIL_ID = "00000000-0000-0000-0000-000000000000"  # where a read ordered by (vuln_id, entity_id) starts
 BATCH_NAME = "vuln_mosaic enrichment"
 BATCH_DESCRIPTION = "Filled unobserved vulnerability facts from the local copies of public vulnerability data."
+BATCH_SOURCE = "tap_plugin.vuln_mosaic"
+# The `updates` section's knobs, both required by GRIFT (req-vuln-mosaic-enrich-24). A node deleted since it was read
+# is skipped and reported, never created: the refresh creates no vulnerability node. `overwrite` writes the fields a
+# record carries; which fields those are is this plugin's fill rule (`plan_patch`), decided on what was read.
+ON_MISSING = "warn"
+ON_OTHER_SOURCE = "overwrite"
+TARGET_MISSING = "update_target_missing_warned"  # core's warning for a record `on_missing: warn` skipped
 
 Execute = Callable[..., dict[str, Any]]
+#: Lands one GRIFT document as the run's results and returns core's import result: ``ctx.submit_grift`` with
+#: ``on_rejection="return"`` in a run, ``grift_import`` in a test on a real grid.
+Submit = Callable[[dict[str, Any]], Any]
 
 # Call-site tokens for this module's messages (unique within the file).
 _SITE_TYPE_UNREADABLE = "24e3"
 _SITE_BATCH_RETRIED = "7d00"
 _SITE_NODE_REFUSED = "c195"
-_SITE_LISTS_DEFERRED = "4674"
 _SITE_RATING_DUPLICATE = "4d1d"
 _SITE_HELD_RATINGS_UNREAD = "1d50"
 _SITE_ALAS_UNPLANNED = "bf5b"
@@ -53,8 +59,9 @@ _SITE_NO_TYPE_READABLE = "a66a"
 _SITE_CSAF_SOURCE_UNRESOLVED = "8e52"
 _SITE_TRACKER_UNPLANNED = "2f61"
 _SITE_TRACKER_SKIPPED_UNWRITABLE = "8a3b"
-_SITE_READ_STOPPED = "b888"
-_SITE_HELD_RATINGS_STOPPED = "4c65"
+_SITE_NODE_GONE = "37ed"
+_SITE_READ_STALLED = "f239"
+_SITE_RATINGS_READ_STALLED = "2817"
 _SITE_IDS_UNRESOLVED = "008b"
 _SITE_ADVISORY_DOCUMENTS_UNREAD = "b3c0"
 UNRESOLVED_NAMED = 20  # ids named in the one unresolved-ids warning, as the id read names its refused values
@@ -71,50 +78,60 @@ def _problem(
 
 
 def _query(entity_type: str, limit: int) -> str:
-    # The slug is schema-checked in settings; it is query text, not a command.
+    # The slug is schema-checked in the run configuration; it is query text, not a command.
+    # Paged on (vuln_id, entity_id): several nodes may carry one vuln_id (the same id under different dimensions), and
+    # a page that ends among them must go on with the rest of them, not skip to the next id.
     columns = ", ".join(f"v.data.{name} AS {name}" for name in FIELDS)
     return (
-        f"MATCH (v:{entity_type}) WHERE v.data.vuln_id > $after "
+        f"MATCH (v:{entity_type}) WHERE v.data.vuln_id > $after OR (v.data.vuln_id = $after AND v.entity_id > $eid) "
         f"RETURN v.entity_id AS eid, v.version AS ver, v.data.vuln_id AS vuln_id, {columns} "
-        f"ORDER BY vuln_id ASC LIMIT {limit}"
+        f"ORDER BY vuln_id ASC, eid ASC LIMIT {limit}"
     )
 
 
 def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult, progress: Progress | None = None) -> Iterator[dict[str, Any]]:
-    """Nodes of the configured types, one page in memory at a time. A type that cannot be read is named.
+    """Every node of the configured types, one page in memory at a time, with no bound of its own: the read goes on
+    until a page comes back short (req-vuln-mosaic-enrich-25). A type that cannot be read is named, and so is a type
+    whose read stopped advancing (``GRID_WRITE_READ_STALLED``): its later nodes were not read this run.
 
     When no configured type can be read at all, the write phase has nothing to work on and is marked ``raised``."""
     progress = progress or Progress()
     scanned = 0
     unreadable = 0
-    for entity_type in settings.grid.vulnerability_types:
-        after = ""
+    types = run_grid(settings).vulnerability_types
+    for entity_type in types:
+        after, eid = "", NIL_ID
         try:
-            while scanned < MAX_ROWS:
-                rows = execute(_query(entity_type, PAGE), {"after": after}).get("rows") or []
+            while True:
+                rows = execute(_query(entity_type, PAGE), {"after": after, "eid": eid}).get("rows") or []
                 scanned += len(rows)
                 progress.set("grid_write.nodes_read", scanned)
                 for row in rows:
-                    if isinstance(row, dict) and isinstance(row.get("eid"), str) and isinstance(row.get("vuln_id"), str):
-                        row["type"] = entity_type
-                        yield row
-                last = rows[-1].get("vuln_id") if rows and isinstance(rows[-1], dict) else None
-                if len(rows) < PAGE or not isinstance(last, str) or last <= after:
+                    if not (isinstance(row, dict) and isinstance(row.get("eid"), str) and isinstance(row.get("vuln_id"), str)):
+                        continue
+                    if (row["vuln_id"], row["eid"]) <= (after, eid):
+                        continue  # not past what was asked for: already read, never handed on twice
+                    row["type"] = entity_type
+                    yield row
+                last = rows[-1] if rows and isinstance(rows[-1], dict) else {}
+                key = (last.get("vuln_id"), last.get("eid"))
+                if len(rows) < PAGE:
+                    break  # a short page is the end
+                # A full page whose last key is not a later one would be asked for again for ever, so it ends the
+                # type: not a bound, the pager's own guard against a read that is not ordered as asked. It is said,
+                # because the nodes after it were not read and the run must not look whole.
+                if not isinstance(key[0], str) or not isinstance(key[1], str) or key <= (after, eid):
+                    _problem(
+                        out, progress, _SITE_READ_STALLED, "GRID_WRITE_READ_STALLED",
+                        f"grid write: {entity_type}: the read stopped advancing after {scanned} nodes (a full page ended at "
+                        f"{key[0]!r}, not past {after!r}); later nodes were not read or enriched this run",
+                    )
                     break
-                after = last
-            else:
-                # The read's own bound was reached, so whether nodes remain is not known (the next page was never asked
-                # for): said, never silent, and never claimed as certain (req-vuln-mosaic-enrich-22).
-                _problem(
-                    out, progress, _SITE_READ_STOPPED, "GRID_WRITE_READ_STOPPED",
-                    f"grid write: stopped reading after {scanned} nodes (the read's bound is {MAX_ROWS}); "
-                    f"{entity_type} nodes after {after!r}, and any later type, may not have been read this run",
-                )
-                break
+                after, eid = key
         except Exception as exc:
             unreadable += 1
             _problem(out, progress, _SITE_TYPE_UNREADABLE, "GRID_TYPE_UNREADABLE", f"grid write: {entity_type}: {type(exc).__name__}: {str(exc)[:160]}")
-    if settings.grid.vulnerability_types and unreadable == len(settings.grid.vulnerability_types):
+    if types and unreadable == len(types):
         out.raised = True
 
 
@@ -123,44 +140,70 @@ def _error_text(result: Any) -> str:
     return "; ".join(str(getattr(e, "message", e)) for e in errors)[:200] or "refused"
 
 
-def _batch_label() -> dict[str, str]:
-    """The label for a batch this write mints, or nothing when it joins one already open.
+def updates_document(chunk: list[tuple[str, str, int, dict[str, Any]]]) -> dict[str, Any]:
+    """One GRIFT batch whose `updates` section carries each node's patch (req-vuln-mosaic-enrich-24).
 
-    Under tap_cares a write joins the run's ambient batch, and core refuses a caller's ``batch_name`` /
-    ``batch_description`` that differ from the joined batch's own (``req-grid-service-batch-caller-name-4``): a
-    joined batch keeps its own name. Outside a run (a manual call, a test) the write mints its batch, which must
-    say what it is (``req-grid-service-batch-label-required``), so the label is passed only then.
-    """
-    from tap_grid.caller_context import get_caller_context
+    A record names its node by ``entity_id`` and carries the version it was read at and only the fields being written,
+    so nothing the patch does not name is touched, and a node changed since the read refuses the document."""
+    records = [
+        {
+            "entity": {"entity_id": eid, "entity_type": entity_type, "dimensions": {}, "entity_expected_version": version},
+            "node": patch,
+        }
+        for eid, entity_type, version, patch in chunk
+    ]
+    doc: dict[str, Any] = {
+        "_reserved": {},
+        "batches": [
+            {
+                "batch_entity": {"entity_id": str(uuid.uuid4()), "entity_type": "batch", "name": BATCH_NAME, "dimensions": {}},
+                "batch_node": {"source": BATCH_SOURCE, "name": BATCH_NAME, "description": BATCH_DESCRIPTION},
+                "nodes": [],
+                "edges": [],
+                "updates": {"on_missing": ON_MISSING, "on_other_source": ON_OTHER_SOURCE, "nodes": records, "edges": []},
+            }
+        ],
+    }
+    return {"metadata": _header(doc), **doc}
 
-    ambient = get_caller_context()
-    if ambient is not None and ambient.batch_id:
-        return {}
-    return {"batch_name": BATCH_NAME, "batch_description": BATCH_DESCRIPTION}
+
+def _header(doc: dict[str, Any]) -> dict[str, Any]:
+    """The GRIFT header for a document, from core: the format and the version of every type it carries."""
+    # Imported late: the refresh core stays Django-free.
+    from tap_grid.grift.upgrade import build_header
+
+    return build_header(doc)
 
 
-def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., Any], out: EnrichResult, progress: Progress) -> None:
-    from tap_grid.service_types import WriteOperation
+def _gone(result: Any) -> set[str]:
+    """The entity ids core skipped because the node is no longer on the grid (`on_missing: warn`)."""
+    return {
+        str(getattr(issue, "entity_id", ""))
+        for issue in (getattr(result, "warnings", None) or [])
+        if getattr(issue, "code", None) == TARGET_MISSING
+    }
 
-    if out.lists_deferred:  # this grid already refused a list patch in this run: do not provoke it again per node
-        stripped = []
-        for eid, version, patch in chunk:
-            rest = {k: v for k, v in patch.items() if k not in LIST_FIELDS}
-            out.lists_deferred += len(rest) != len(patch)
-            if rest:
-                stripped.append((eid, version, rest))
-        if not stripped:
-            return
-        chunk = stripped
-    ops = [WriteOperation(verb="patch_node", target=eid, payload=patch, entity_expected_version=ver) for eid, ver, patch in chunk]
-    result = batch(ops, **_batch_label())
-    if result.success:
-        out.patched += len(chunk)
-        out.fields += sum(len(patch) for _, _, patch in chunk)
+
+def _write(chunk: list[tuple[str, str, int, dict[str, Any]]], submit: Submit, out: EnrichResult, progress: Progress) -> None:
+    """Land one chunk of patches as one GRIFT document. A refused document wrote nothing, so its patches are sent
+    again one document each, and the one the grid refuses is named."""
+    result = submit(updates_document(chunk))
+    if not list(getattr(result, "errors", None) or []):
+        gone = _gone(result)
+        landed = [(eid, patch) for eid, _, _, patch in chunk if eid not in gone]
+        out.patched += len(landed)
+        out.fields += sum(len(patch) for _, patch in landed)
         progress.set("nodes_patched", out.patched)
         progress.set("fields_written", out.fields)
+        for eid in sorted(gone):
+            out.failed += 1
+            progress.set("nodes_refused", out.failed)
+            _problem(
+                out, progress, _SITE_NODE_GONE, "GRID_NODE_GONE",
+                f"grid write: node {eid}: no longer on the grid, nothing was written to it", capped=True,
+            )
         return
-    if len(chunk) > 1:  # one refused patch rolls its batch back: retry the nodes one at a time
+    if len(chunk) > 1:  # one refused record refuses its document: send the nodes again one document each
         progress.add("grid_write.batches_retried")
         _problem(
             out, progress, _SITE_BATCH_RETRIED, "GRID_BATCH_RETRIED",
@@ -168,22 +211,11 @@ def _write(chunk: list[tuple[str, int, dict[str, Any]]], batch: Callable[..., An
             keep=False,
         )
         for single in chunk:
-            _write([single], batch, out, progress)
-        return
-    eid, version, patch = chunk[0]
-    text = _error_text(result.results[0] if result.results else result)
-    if LIST_PATCH_BUG in text and LIST_FIELDS & patch.keys():
-        # The refused patch rolled back, so the node is as read: write what the grid can take.
-        out.lists_deferred += 1
-        if LIST_NOTE not in out.problems:
-            _problem(out, progress, _SITE_LISTS_DEFERRED, "GRID_LISTS_DEFERRED", LIST_NOTE)
-        rest = {k: v for k, v in patch.items() if k not in LIST_FIELDS}
-        if rest:
-            _write([(eid, version, rest)], batch, out, progress)
+            _write([single], submit, out, progress)
         return
     out.failed += 1
     progress.set("nodes_refused", out.failed)
-    _problem(out, progress, _SITE_NODE_REFUSED, "GRID_NODE_REFUSED", f"grid write: node {eid}: {text}", capped=True)
+    _problem(out, progress, _SITE_NODE_REFUSED, "GRID_NODE_REFUSED", f"grid write: node {chunk[0][0]}: {_error_text(result)}", capped=True)
 
 
 _RATING_FIELDS = ("source_key", "issuer", "rating", "scale", "cvss_score", "cvss_vector", "cvss_version")
@@ -197,30 +229,31 @@ def _rating_query(limit: int) -> str:
     )
 
 
-class HeldRatings(dict[str, dict[str, Any]]):
-    """The held ratings by source_key; ``stopped_after`` is the last key read when the read ended at its own bound,
-    so later ratings may not have been read, else None."""
-
-    stopped_after: str | None = None
-
-
-def held_cna_ratings(execute: Execute) -> HeldRatings:
-    """This plugin's current CNA ratings on the grid, by source_key. Raises when the grid cannot be read."""
-    held = HeldRatings()
-    after = ""
-    while len(held) < MAX_ROWS:
+def held_cna_ratings(execute: Execute, stalled: Callable[[str], None] | None = None) -> Iterator[dict[str, dict[str, Any]]]:
+    """This plugin's current CNA ratings on the grid, by source_key, a page at a time and with no bound of its own:
+    the read goes on until a page comes back short (req-vuln-mosaic-enrich-25). Raises when the grid cannot be read.
+    A read that stops advancing ends, and ``stalled`` is told why: the ratings after it were not read."""
+    after, scanned = "", 0
+    while True:
         rows = execute(_rating_query(PAGE), {"source": rating_nodes.SOURCE, "state": rating_nodes.CURRENT, "after": after}).get("rows") or []
+        held = {}
         for row in rows:
             key = row.get("source_key") if isinstance(row, dict) else None
-            if isinstance(key, str) and key.startswith("cna:"):
+            # A key not past what was asked for was already read: it is never handed on twice.
+            if isinstance(key, str) and key > after and key.startswith("cna:"):
                 held[key] = row
+        if held:
+            yield held
+        scanned += len(rows)
         last = rows[-1].get("source_key") if rows and isinstance(rows[-1], dict) else None
-        if len(rows) < PAGE or not isinstance(last, str) or last <= after:
+        if len(rows) < PAGE:
+            break  # a short page is the end
+        if not isinstance(last, str) or last <= after:
+            # A key that does not advance would be asked for again for ever. It ends the read, and is said.
+            if stalled is not None:
+                stalled(f"the read stopped advancing after {scanned} ratings (a full page ended at {last!r}, not past {after!r})")
             break
         after = last
-    else:
-        held.stopped_after = after  # the bound was reached; the next page was never asked for
-    return held
 
 
 def _add_rating(rating: rating_nodes.Rating, out: EnrichResult, progress: Progress | None = None) -> None:
@@ -275,7 +308,7 @@ def enrich_grid(
     home: Path,
     *,
     execute: Execute | None = None,
-    batch: Callable[..., Any] | None = None,
+    submit: Submit,
     facts: Callable[..., Facts] = facts_for,
     overwrite_sources: Collection[str],
     precedence: Sequence[str],
@@ -290,8 +323,6 @@ def enrich_grid(
     does not set it, is no limit, and every node is read and patched, a page and a batch at a time."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute
-    if batch is None:
-        from tap_grid.services import write_batch as batch
     progress = progress or Progress()
     out = EnrichResult()
     progress.begin(GRID_ENRICH, "Filling facts on the grid's vulnerability nodes.")
@@ -301,7 +332,7 @@ def enrich_grid(
     # the run's work and each node is attempted once, so there is nothing to bound.
     attempt_cap = None if budget is None else budget * 5
     attempted = 0
-    chunk: list[tuple[str, int, dict[str, Any]]] = []
+    chunk: list[tuple[str, str, int, dict[str, Any]]] = []
     emitted: set[str] = set()
     read: set[str] = set()  # CVEs whose record was read this run (found or rejected): their withdrawals are known
     # The settings, KEV and EPSS are read once for the run, not once per node (VM-8): EPSS for each page of nodes,
@@ -339,17 +370,14 @@ def enrich_grid(
                     out.unchanged += 1
                     progress.set("nodes_unchanged", out.unchanged)
                     continue
-                if out.lists_deferred and patch.keys() <= LIST_FIELDS:
-                    out.lists_deferred += 1  # only a list fact, and this grid has refused lists this run: not an attempt
-                    continue
                 version = node.get("ver")
                 if not isinstance(version, int):
                     out.failed += 1
                     continue
-                chunk.append((node["eid"], version, patch))
+                chunk.append((node["eid"], node["type"], version, patch))
                 attempted += 1
                 if len(chunk) >= CHUNK or (budget is not None and out.patched + len(chunk) >= budget):
-                    _write(chunk, batch, out, progress)
+                    _write(chunk, submit, out, progress)
                     chunk = []
                 if budget is not None and attempt_cap is not None and (out.patched >= budget or attempted >= attempt_cap):
                     out.stopped_early = True
@@ -362,20 +390,19 @@ def enrich_grid(
             if out.stopped_early:
                 break
     if chunk:
-        _write(chunk, batch, out, progress)
+        _write(chunk, submit, out, progress)
     _report_unresolved(unresolved, advisories, out, progress)
     if read:
         try:
-            held = held_cna_ratings(execute)
-            if getattr(held, "stopped_after", None) is not None:
-                # Said, never silent, and never claimed as certain (req-vuln-mosaic-enrich-22): a rating not read is
-                # not withdrawn this run, which is the safe side.
-                _problem(
-                    out, progress, _SITE_HELD_RATINGS_STOPPED, "RATINGS_READ_STOPPED",
-                    f"ratings: stopped reading the held ratings after {len(held)} (the read's bound is {MAX_ROWS}); "
-                    f"ratings after {held.stopped_after!r} may not have been read, and none of those is withdrawn this run",
-                )
-            _withdraw(held, read, emitted, out, progress)
+            # A page at a time: a page's withdrawals need only the CVEs read and the ratings emitted this run.
+            for held in held_cna_ratings(
+                execute,
+                lambda why: _problem(
+                    out, progress, _SITE_RATINGS_READ_STALLED, "RATINGS_READ_STALLED",
+                    f"ratings: {why}; a rating not read is not withdrawn this run",
+                ),
+            ):
+                _withdraw(held, read, emitted, out, progress)
         except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
             _problem(
                 out, progress, _SITE_HELD_RATINGS_UNREAD, "RATINGS_WITHDRAWAL_SKIPPED",

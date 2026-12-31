@@ -17,12 +17,12 @@ from pathlib import Path
 import pytest
 from tap_plugin.vuln_mosaic import csaf, ratings, vex, vex_csaf
 from tap_plugin.vuln_mosaic.integrity import IntegrityError
-from tap_plugin.vuln_mosaic.settings import SettingsError, parse_settings
+from tap_plugin.vuln_mosaic.settings import SettingsError
 from tap_plugin.vuln_mosaic.sources import csaf_vex as source
 from tap_plugin.vuln_mosaic.store import RecordStore
 
 from . import alas_oracle
-from .conftest import FakeOpener, fetcher_for, make_context
+from .conftest import GRID_ON, FakeOpener, as_submit, fetcher_for, make_context, run_settings
 
 CORPUS = Path(__file__).parent / "corpus" / "csaf"
 METADATA_URL = "https://alas.aws.amazon.com/.well-known/csaf/provider-metadata.json"
@@ -63,7 +63,7 @@ def mutate(change) -> bytes:  # type: ignore[no-untyped-def]
 
 
 def _settings(**extra: object):  # type: ignore[no-untyped-def]
-    return parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [FEED], **extra}}})
+    return run_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [FEED], **extra}}})
 
 
 # -- settings -------------------------------------------------------------------------------------------------
@@ -72,7 +72,7 @@ def _settings(**extra: object):  # type: ignore[no-untyped-def]
 @pytest.mark.spec("req-vuln-mosaic-csaf-vex-1")
 class TestSettings:
     def test_off_by_default_and_named_feeds_when_on(self) -> None:
-        assert parse_settings({}).sources["csaf_vex"].enabled is False
+        assert run_settings({}).sources["csaf_vex"].enabled is False
         feed = _settings().sources["csaf_vex"].feeds[0]
         assert (feed.name, feed.product_mapper, feed.hosts) == (
             "amazon",
@@ -83,14 +83,14 @@ class TestSettings:
 
     def test_an_enabled_source_names_its_feeds(self) -> None:
         with pytest.raises(SettingsError, match="names its feeds"):
-            parse_settings({"sources": {"csaf_vex": {"enabled": True}}})
+            run_settings({"sources": {"csaf_vex": {"enabled": True}}})
 
     @pytest.mark.spec("req-vuln-mosaic-csaf-vex-9")
     @pytest.mark.parametrize("given", [{"enabled": True}, {"enabled": False}, {}])
     def test_the_removed_alas_key_is_refused_by_name(self, given: dict) -> None:
         """Explicit over silent: a settings file that still names the removed source says where its claims went."""
         with pytest.raises(SettingsError, match=r"sources\.alas: the alas source was removed.*csaf_vex"):
-            parse_settings({"sources": {"alas": given}})
+            run_settings({"sources": {"alas": given}})
 
     @pytest.mark.parametrize(
         "bad",
@@ -103,15 +103,15 @@ class TestSettings:
     )
     def test_a_feed_missing_or_misnaming_a_part_is_refused(self, bad: dict) -> None:
         with pytest.raises(SettingsError):
-            parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [bad]}}})
+            run_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [bad]}}})
 
     def test_two_feeds_reading_one_publisher_are_refused(self) -> None:
         with pytest.raises(SettingsError, match="one publisher's metadata"):
-            parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [FEED, {**FEED, "name": "amazon-b"}]}}})
+            run_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [FEED, {**FEED, "name": "amazon-b"}]}}})
 
     def test_two_feeds_with_one_name_are_refused(self) -> None:
         with pytest.raises(SettingsError, match="share a name"):
-            parse_settings(
+            run_settings(
                 {
                     "sources": {
                         "csaf_vex": {
@@ -160,7 +160,7 @@ class TestFeedFiles:
         data = json.loads((CORPUS / "provider-metadata.json").read_bytes())
         data.update(canonical_url=url, distributions=[{"directory_url": directory}])
         elsewhere = {**FEED, "provider_metadata_url": url, "vex_directory_url": directory}
-        feed = parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [elsewhere]}}}).sources["csaf_vex"]
+        feed = run_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [elsewhere]}}}).sources["csaf_vex"]
         with pytest.raises(IntegrityError, match="Amazon Linux's own feed"):
             csaf.check_provider_metadata(json.dumps(data).encode(), feed.feeds[0])
 
@@ -735,9 +735,9 @@ def _seeded(home):  # type: ignore[no-untyped-def]
 def _enrich(home, grid, enabled=True):  # type: ignore[no-untyped-def]
     from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
 
-    settings = _settings() if enabled else parse_settings({})
+    settings = _settings() if enabled else run_settings({})
     return gridwrite.enrich_grid(
-        settings, home, execute=grid.execute, batch=grid.batch, overwrite_sources=(), precedence=("CNA",)
+        settings, home, execute=grid.execute, submit=as_submit(grid.batch), overwrite_sources=(), precedence=("CNA",)
     )
 
 
@@ -1173,7 +1173,7 @@ def test_a_version_2_configuration_is_refused_until_the_width_is_declared() -> N
     with pytest.raises(ValueError, match="csaf_vex_max_concurrent_requests"):
         cls.CONFIG_MIGRATIONS[3]({"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"]})
     declaration = check_declaration(cls)
-    base = {"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"]}
+    base = {"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], **GRID_ON}
     assert validation_errors(declaration, base), "required: nothing defaults it"
     assert validation_errors(declaration, {**base, "csaf_vex_max_concurrent_requests": 0})
     assert validation_errors(declaration, {**base, "csaf_vex_max_concurrent_requests": 1}) == []

@@ -16,6 +16,7 @@ import threading
 import time
 import urllib.error
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from tap_plugin.vuln_mosaic.fetch import Fetcher
 from tap_plugin.vuln_mosaic.gitops import Git
 from tap_plugin.vuln_mosaic.ids import record_path
 from tap_plugin.vuln_mosaic.outcome import RunContext
-from tap_plugin.vuln_mosaic.settings import Settings, parse_settings
+from tap_plugin.vuln_mosaic.settings import GridSettings, Settings, parse_settings
 
 CORPUS = Path(__file__).parent / "corpus"
 PUBLISHED_SSVC = "CVE-2022-0001"  # CISA-ADP container with SSVC
@@ -33,6 +34,98 @@ CNA_ONLY = "CVE-2022-0179"  # CNA CVSS, no CISA-ADP
 REJECTED = "CVE-2022-0303"
 NO_ADP_NO_CPE = "CVE-2022-0382"
 LOG4SHELL = "CVE-2021-44228"
+
+VULNERABILITY_TYPE = "compliance_core__compliance_vulnerability"
+
+
+def run_settings(data: Mapping[str, object] | None = None) -> Settings:
+    """Settings as a collector run holds them: the settings file's, plus the run configuration's grid choices.
+
+    The settings file refuses a ``grid`` key (req-vuln-mosaic-enrich-23), so a test's ``grid`` key here stands for the
+    run configuration: ``enabled``, ``vulnerability_types`` and ``enrich.enabled``. A test that leaves ``enabled`` out
+    reads compliance_core's vulnerability type, and one that leaves ``enrich`` out writes exactly when it reads; that is
+    this helper's choice for the tests, not a default of the plugin."""
+    rest = dict(data or {})
+    grid = rest.pop("grid", None) or {}
+    assert isinstance(grid, Mapping)
+    enrich = grid.get("enrich") or {}
+    assert isinstance(enrich, Mapping)
+    types = grid.get("vulnerability_types", (VULNERABILITY_TYPE,))
+    assert isinstance(types, list | tuple)
+    chosen = GridSettings(
+        enabled=bool(grid.get("enabled", True)),
+        vulnerability_types=tuple(types),
+        enrich=bool(enrich.get("enabled", grid.get("enabled", True))),
+    )
+    return replace(parse_settings(rest), grid=chosen)
+
+
+def grid_config(grid: Mapping[str, object] | None = None) -> dict[str, object]:
+    """The run configuration's three grid fields, from a test's ``grid`` choices as ``run_settings`` reads them."""
+    chosen = run_settings({"grid": grid or {}}).grid
+    assert chosen is not None
+    return {
+        "grid_enabled": chosen.enabled,
+        "grid_vulnerability_types": list(chosen.vulnerability_types),
+        "grid_enrich_enabled": chosen.enrich,
+    }
+
+
+#: The grid read and write both on, for compliance_core's vulnerability type: what most configuration tests state.
+GRID_ON = grid_config()
+
+
+@pytest.fixture(autouse=True)
+def grift_header_without_a_grid(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Core's GRIFT header reads the grid's type versions, so a test with no database gets a stand-in for it. A test
+    marked ``django_db`` builds the real header and lands the real document."""
+    if request.node.get_closest_marker("django_db") is None:
+        from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
+
+        monkeypatch.setattr(gridwrite, "_header", lambda doc: {"stand_in": "no grid in this test"})
+
+
+
+def as_submit(batch: Callable[..., object]) -> Callable[[dict[str, object]], object]:
+    """A stand-in grid's ``batch(ops)`` as the write's ``submit(document)``.
+
+    It reads the GRIFT document the write built the way core would: one batch, nothing in ``nodes`` or ``edges``, an
+    ``updates`` section with both knobs, a record per patch. Each record becomes an op (``target``, ``payload``,
+    ``entity_expected_version``, ``entity_type``) for the stand-in, and a refused op comes back as core's issue does,
+    naming the entity. What core itself does with such a document is the real-grid tests' to show."""
+    from types import SimpleNamespace
+
+    def submit(document: dict[str, object]) -> object:
+        assert set(document) == {"metadata", "_reserved", "batches"}
+        (container,) = document["batches"]  # type: ignore[misc]
+        assert container["nodes"] == [] and container["edges"] == []
+        assert container["batch_node"]["source"] == "tap_plugin.vuln_mosaic" and container["batch_node"]["name"]
+        updates = container["updates"]
+        assert (updates["on_missing"], updates["on_other_source"], updates["edges"]) == ("warn", "overwrite", [])
+        ops = []
+        for record in updates["nodes"]:
+            assert set(record) == {"entity", "node"} and record["entity"]["dimensions"] == {}
+            entity = record["entity"]
+            ops.append(
+                SimpleNamespace(
+                    verb="update",
+                    target=entity["entity_id"],
+                    payload=record["node"],
+                    entity_expected_version=entity["entity_expected_version"],
+                    entity_type=entity["entity_type"],
+                )
+            )
+        result = batch(ops)
+        errors = []
+        if not result.success:  # type: ignore[attr-defined]
+            for op, one in zip(ops, result.results, strict=True):  # type: ignore[attr-defined]
+                if not one.success:
+                    text = "; ".join(str(e.message) for e in one.errors) or "refused"
+                    errors.append(SimpleNamespace(code="entity_version_conflict", message=text, entity_id=op.target))
+        gone = [SimpleNamespace(code="update_target_missing_warned", message="gone", entity_id=e) for e in getattr(result, "gone", ())]
+        return SimpleNamespace(success=not errors, errors=errors, warnings=gone)
+
+    return submit
 
 
 def corpus(cve_id: str) -> bytes:
@@ -154,7 +247,7 @@ def make_context(home: Path, upstream: Upstream | None, clock: Callable[[], date
     def no_fetcher(_hosts: frozenset[str]) -> Fetcher:
         raise AssertionError("unexpected HTTP fetch")
 
-    return RunContext(home, settings or parse_settings({}), clock, fetcher or no_fetcher, git_factory)
+    return RunContext(home, settings or run_settings({}), clock, fetcher or no_fetcher, git_factory)
 
 
 class FakeResponse(io.BytesIO):

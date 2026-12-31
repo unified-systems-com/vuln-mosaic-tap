@@ -14,11 +14,11 @@ import pytest
 
 from tap_plugin.vuln_mosaic import files
 from tap_plugin.vuln_mosaic.locking import LockBusy, writer_lock
-from tap_plugin.vuln_mosaic.settings import SettingsError, load_settings, parse_settings
+from tap_plugin.vuln_mosaic.settings import SettingsError, load_settings
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts, is_stale
 from tap_plugin.vuln_mosaic.store import RecordStore, fetch_record
 
-from .conftest import PUBLISHED_SSVC, corpus
+from .conftest import PUBLISHED_SSVC, corpus, run_settings
 
 
 def test_record_round_trip_is_byte_identical(home: Path) -> None:  # store-1
@@ -163,7 +163,7 @@ def test_settings_defaults_when_absent(home: Path) -> None:  # settings-2
 )
 def test_settings_schema_violations_name_the_key(bad: dict) -> None:  # settings-1
     with pytest.raises(SettingsError) as exc:
-        parse_settings(bad)
+        run_settings(bad)
     assert "settings invalid at" in str(exc.value)
 
 

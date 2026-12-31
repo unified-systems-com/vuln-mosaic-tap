@@ -11,9 +11,8 @@ import pytest
 from tap_plugin.vuln_mosaic import refresh as refresh_mod
 from tap_cares.tests.fakes import fake_config
 from tap_plugin.vuln_mosaic.locking import LockBusy, writer_lock
-from tap_plugin.vuln_mosaic.settings import parse_settings
 
-from .conftest import FakeOpener, PUBLISHED_SSVC, corpus, fetcher_for
+from .conftest import GRID_ON, PUBLISHED_SSVC, FakeOpener, corpus, fetcher_for, grid_config, run_settings
 from .test_vuln_mosaic_cvelist import seed as seed_upstream, want
 from .test_vuln_mosaic_files_sources import EPSS_URL, KEV_URL, epss_body, kev_body
 
@@ -31,7 +30,7 @@ def run(home, upstream, clock, opener, settings=None, ghsa_upstream=None):
 
     return refresh_mod.run_refresh(
         home,
-        settings=parse_settings(settings or {}),
+        settings=run_settings(settings or {}),
         now=clock,
         fetcher_factory=fetcher_for(opener),
         git_factory=lambda repo, h, remote=None: Git(
@@ -138,11 +137,15 @@ def collector_run(mod, monkeypatch, home, report=None, *, settings=None, overwri
     from tap_cares.run_context import CollectionContext
     from tap_cares.run_report import seal
 
+    grid = None
     if settings is not None:
+        # A test's ``grid`` key is the run configuration's (conftest.run_settings); the rest is the settings file.
+        settings = dict(settings)
+        grid = settings.pop("grid", None)
         (home / "settings.json").write_text(json.dumps(settings))
     seen: dict = {}
     monkeypatch.setattr(mod, "run_refresh", refresh or (lambda **kw: seen.update(kw) or replay(report, kw)))
-    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence), "csaf_vex_max_concurrent_requests": 1, **({} if limit is None else {"max_nodes_per_run": limit})})
+    config = replace(fake_config(), settings={"cvss_overwrite_sources": list(overwrite), "cvss_source_precedence": list(precedence), "csaf_vex_max_concurrent_requests": 1, **grid_config(grid), **({} if limit is None else {"max_nodes_per_run": limit})})
     # No run behind this context: the collector is driven directly, with no CollectionJob (tap#1737).
     ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
     raised = False
@@ -172,7 +175,11 @@ def test_collector_lands_no_batch_and_a_failed_source_is_a_failed_scope(home, up
     assert any(e["message_code"] == "SOURCE_FAILED" for e in ctx.report.entries("error"))
     assert any(e["message_code"] == "SOURCE_REFRESHED" for e in ctx.report.entries("info"))
     # The configuration reaches the write (enrich-10), and so does the run's progress.
-    assert seen["grid_writer"].keywords == {"overwrite_sources": ("CNA",), "precedence": ("CNA",), "max_nodes_per_run": None, "progress": seen["progress"]}
+    keywords = dict(seen["grid_writer"].keywords)
+    submit = keywords.pop("submit")
+    assert keywords == {"overwrite_sources": ("CNA",), "precedence": ("CNA",), "max_nodes_per_run": None, "progress": seen["progress"]}
+    # The patches land through the run's own context, a refused document returned and not raised (enrich-24).
+    assert submit.func == ctx.submit_grift and submit.keywords == {"on_rejection": "return"}
     assert seen["settings"].sources["kev"].enabled  # the settings the scopes were declared from are the ones run
 
 
@@ -313,10 +320,35 @@ def test_the_configured_limit_reaches_the_grid_write(home, upstream, clock, monk
     report = run(home, upstream, clock, FakeOpener({KEV_URL: (kev_body(), {}), EPSS_URL: (epss_body(), {})}))
     _, _, seen = collector_run(mod, monkeypatch, home, report, limit=7)
     assert seen["grid_writer"].keywords["max_nodes_per_run"] == 7
-    # A settings file that still carries the old key stops the run before anything is fetched, naming where it went.
-    ctx, sealed, _ = collector_run(mod, monkeypatch, home, report, settings={"grid": {"enrich": {"max_nodes_per_run": 10000}}})
+    # A settings file that still carries the old block stops the run before anything is fetched, naming where it went.
+    (home / "settings.json").write_text(json.dumps({"grid": {"enrich": {"max_nodes_per_run": 10000}}}))
+    ctx, sealed, _ = collector_run(mod, monkeypatch, home, report)
     assert sealed.status == "failed" and "run configuration" in ctx.report.summary
     assert any(e["message_code"] == "SETTINGS_INVALID" for e in ctx.report.entries("error"))
+
+
+@pytest.mark.spec("req-vuln-mosaic-enrich-23")
+@pytest.mark.parametrize(
+    ("grid", "named"),
+    [
+        ({"enabled": False, "enrich": {"enabled": True}}, "grid_enrich_enabled is true while grid_enabled is false"),
+        ({"enabled": True, "vulnerability_types": []}, "grid_vulnerability_types is empty"),
+    ],
+)
+def test_a_contradictory_grid_configuration_is_refused_before_any_work(home, monkeypatch, grid, named) -> None:
+    from dataclasses import replace
+
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+
+    calls: list[int] = []
+    with pytest.raises(mod.GridChoicesRefusedError, match=named):
+        collector_run(mod, monkeypatch, home, settings={"grid": grid}, refresh=lambda **_: calls.append(1))
+    assert calls == [], "nothing was fetched, read or written"
+    config = replace(fake_config(), settings={**GRID_ON, **grid_config(grid)})
+    checks = {c.code: c for c in mod.VulnMosaicRefreshCollector.self_test(config).checks}
+    assert "GRID_CHOICES_DISAGREE" in checks and named in checks["GRID_CHOICES_DISAGREE"].message
+    agreed = {c.code for c in mod.VulnMosaicRefreshCollector.self_test(replace(fake_config(), settings=dict(GRID_ON))).checks}
+    assert "GRID_CHOICES_AGREE" in agreed and "GRID_CHOICES_DISAGREE" not in agreed
 
 
 @pytest.mark.spec("req-vuln-mosaic-enrich-10")
@@ -326,8 +358,8 @@ def test_the_collector_is_configurable_and_the_list_is_required() -> None:
     from tap_cares.run_configuration import check_declaration, validation_errors
 
     declaration = check_declaration(cls)
-    assert declaration.configurable and declaration.schema_version == 4
-    order = {"cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1}
+    assert declaration.configurable and declaration.schema_version == 5
+    order = {"cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1, **GRID_ON}
     assert validation_errors(declaration, {"cvss_overwrite_sources": [], **order}) == []
     assert validation_errors(declaration, {"cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"], **order}) == []
     for bad in ({}, {"cvss_overwrite_sources": ["CNA", "CNA"], **order}, {"cvss_overwrite_sources": [""], **order}, {"cvss_overwrite_sources": "CNA", **order}, {"cvss_overwrite_sources": [], "other": 1, **order}):

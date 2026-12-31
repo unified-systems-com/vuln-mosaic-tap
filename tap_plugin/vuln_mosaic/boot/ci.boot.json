@@ -7,6 +7,7 @@
   },
   "description": "vuln_mosaic CI record (req-boot-bootstrap-ci-record) — the stack this plugin's own tests run in. The install set is the depends_on closure (compliance_core and computing_core, each pinned at its tag) plus the plugin itself; the consumer flips the self entry to editable so the CHECKOUT under test runs. DELIBERATELY EXCLUDED: every plugin outside that closure, all credentials, and any step that reaches the network (req-boot-bootstrap-ci-record-5). Reproduce CI exactly: spawn --from 'git+https://github.com/unified-systems-com/vuln-mosaic-tap@<commit>#ci' --dev-plugins vuln_mosaic",
   "install": {
+    "offline": false,
     "plugins": [
       {
         "slug": "compliance_core",
@@ -14,8 +15,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/compliance-core-tap",
-          "rev": "v0.9.11",
-          "commit": "d37db8a4b41aaf9ef9913e661da214ec8a7b899f"
+          "rev": "v0.10.0",
+          "commit": "813b70b7e689451ef3a92f52ee070884f4254a35"
         }
       },
       {
@@ -24,8 +25,8 @@
         "source": {
           "type": "git",
           "url": "https://github.com/unified-systems-com/computing-core-tap",
-          "rev": "v0.14.1",
-          "commit": "74d24fa668de711309cdb2f9e9c5afeb94303397"
+          "rev": "v0.17.0",
+          "commit": "eae3193ffca486a3058e923ab8c33b11340e4d30"
         }
       },
       {

@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from tap_plugin.vuln_mosaic import files, ratings, vex, vex_distro
 from tap_plugin.vuln_mosaic.integrity import IntegrityError
-from tap_plugin.vuln_mosaic.settings import SettingsError, parse_settings
+from tap_plugin.vuln_mosaic.settings import SettingsError
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts
 from tap_plugin.vuln_mosaic.sources import debian_security_tracker as debian_source
 from tap_plugin.vuln_mosaic.sources import ubuntu_cve_tracker as ubuntu_source
@@ -26,7 +26,7 @@ from tap_plugin.vuln_mosaic.store import RecordStore
 from tap_plugin.vuln_mosaic.tracker_debian import MAX_DOWNLOAD_BYTES, open_tracker, rows_for, word_for
 from tap_plugin.vuln_mosaic.tracker_ubuntu import parse_uct, split_release
 
-from .conftest import FakeOpener, fetcher_for, make_context
+from .conftest import FakeOpener, as_submit, fetcher_for, make_context, run_settings
 
 CORPUS = Path(__file__).parent / "corpus" / "trackers"
 OPENSSL = "CVE-2026-95690"  # active: needs-triage, deferred, needed, not-affected and DNE in one file
@@ -65,7 +65,7 @@ def scenario_debian(word_entry: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 def settings(**sources: dict[str, Any]):  # type: ignore[no-untyped-def]
-    return parse_settings({"sources": sources})
+    return run_settings({"sources": sources})
 
 
 def both():  # type: ignore[no-untyped-def]
@@ -81,7 +81,7 @@ def both():  # type: ignore[no-untyped-def]
 @pytest.mark.spec("req-vuln-mosaic-distro-tracker-1")
 class TestSettings:
     def test_off_by_default(self) -> None:
-        s = parse_settings({})
+        s = run_settings({})
         assert not s.sources["ubuntu_cve_tracker"].enabled and not s.sources["debian_security_tracker"].enabled
 
     @pytest.mark.parametrize("name", ["ubuntu_cve_tracker", "debian_security_tracker"])
@@ -112,7 +112,7 @@ class TestSettings:
     @pytest.mark.parametrize("name", ["ubuntu_cve_tracker", "debian_security_tracker"])
     def test_no_mirror_in_this_version(self, name: str) -> None:
         with pytest.raises(SettingsError, match="mirror"):
-            parse_settings({"mirror": {name: "/somewhere"}})
+            run_settings({"mirror": {name: "/somewhere"}})
 
 
 # -- Ubuntu: the file, the source -------------------------------------------------------------------------------
@@ -534,7 +534,7 @@ def _seed(home, clock) -> None:  # type: ignore[no-untyped-def]
 def _enrich(home, grid, s=None):  # type: ignore[no-untyped-def]
     from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
 
-    return gridwrite.enrich_grid(s or both(), home, execute=grid.execute, batch=grid.batch, overwrite_sources=(), precedence=("CNA",))
+    return gridwrite.enrich_grid(s or both(), home, execute=grid.execute, submit=as_submit(grid.batch), overwrite_sources=(), precedence=("CNA",))
 
 
 @pytest.mark.spec("req-vuln-mosaic-distro-tracker-11")
@@ -557,7 +557,7 @@ class TestHook:
 
     def test_off_reads_and_writes_nothing_of_them(self, data_dir, clock) -> None:
         _seed(data_dir, clock)
-        out = _enrich(data_dir, Grid(), s=parse_settings({}))
+        out = _enrich(data_dir, Grid(), s=run_settings({}))
         assert out.grift_nodes == [] and not out.trackers_not_planned
 
     def test_a_tracker_scope_is_declared_only_when_enabled(self) -> None:
@@ -609,7 +609,9 @@ def test_the_issue_scenario_lands_on_a_real_grid(data_dir, clock) -> None:
     def land() -> Any:
         from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
 
-        result = gridwrite.enrich_grid(both(), data_dir, execute=execute_gryphon_raw, overwrite_sources=(), precedence=("CNA",))
+        result = gridwrite.enrich_grid(
+            both(), data_dir, execute=execute_gryphon_raw, submit=grift_import, overwrite_sources=(), precedence=("CNA",)
+        )
         landed = grift_import(statements_document(result.grift_nodes, result.grift_edges))
         assert landed.success, landed.errors
         return result

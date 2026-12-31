@@ -14,6 +14,7 @@ from __future__ import annotations
 import functools
 import shutil
 import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from tap_plugin.vuln_mosaic.collectors.refresh.gridread import read_grid_ids
@@ -38,7 +39,7 @@ from tap_plugin.vuln_mosaic.progress import (
     source_phase,
 )
 from tap_plugin.vuln_mosaic.refresh import ORDER, run_refresh
-from tap_plugin.vuln_mosaic.settings import Settings, SettingsError, load_settings
+from tap_plugin.vuln_mosaic.settings import GridSettings, Settings, SettingsError, load_settings, run_grid
 from tap_plugin.vuln_mosaic.sources import (
     csaf_vex,
     cvelist,
@@ -75,6 +76,7 @@ _SITE_BUSY = "c2f7"
 _SITE_FINISHED = "f2d3"
 _SITE_GRID_WRITE_FAILED = "3e88"
 _SITE_PRECEDENCE = "9d41"
+_SITE_GRID_CHOICES = "fc6b"
 _SITE_CSAF_SOURCE = "b6e0"
 _SITE_STATEMENTS_REJECTED = "6b0c"
 _SITE_STATEMENTS_SUBMIT = "d1d3"
@@ -109,18 +111,51 @@ STATEMENTS_BATCH_NAME = "vuln_mosaic statements"
 _PRECEDENCE_ENTRY = "^(?:" + "|".join(CVSS_SOURCES) + "|" + CSAF_PREFIX + r"\S+)(?![\s\S])"
 
 
-#: The run configuration's schema (req-vuln-mosaic-enrich-10). Only the grid-write policy lives here; the dataset and
+#: The run configuration's schema (req-vuln-mosaic-enrich-10). Everything a run does with the grid lives here: whether
+#: it reads it, which types, whether it writes, and the write policy (req-vuln-mosaic-enrich-23). The dataset and
 #: mirror settings stay in the operator settings file (settings.py), because the lookups and panels read them too.
 #: ``max_nodes_per_run`` is the one optional field: leaving it out is the stated choice "no limit"
 #: (req-vuln-mosaic-enrich-22), so it has no default and no maximum.
+#: An entity-type slug, as core spells one: ``<plugin>__<type>``.
+_TYPE_SLUG = "^[a-z][a-z0-9_]{0,63}__[a-z][a-z0-9_]{0,63}(?![\\s\\S])"
 REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
-    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v4.json",
+    "$id": "https://github.com/unified-systems-com/vuln-mosaic-tap/schemas/refresh.config.v5.json",
     "title": "vuln_mosaic refresh",
-    "description": "How the refresh writes what it holds onto the grid's vulnerability records.",
+    "description": "What the refresh reads from the grid, and how it writes what it holds onto the grid's vulnerability records.",
     "type": "object",
     "additionalProperties": False,
-    "required": ["cvss_overwrite_sources", "cvss_source_precedence", "csaf_vex_max_concurrent_requests"],
+    "required": [
+        "grid_enabled",
+        "grid_vulnerability_types",
+        "grid_enrich_enabled",
+        "cvss_overwrite_sources",
+        "cvss_source_precedence",
+        "csaf_vex_max_concurrent_requests",
+    ],
     "properties": {
+        "grid_enabled": {
+            "type": "boolean",
+            "title": "Read vulnerability ids from the grid",
+            "description": "Whether a run reads the vulnerability nodes already on the grid to learn which ids to hold. "
+            "Off, a run refreshes only the ids its consumers' wanted files name, and writes nothing to the grid.",
+        },
+        "grid_vulnerability_types": {
+            "type": "array",
+            "title": "Vulnerability types",
+            "description": "The entity types whose nodes carry a vuln_id, by slug (e.g. "
+            "\"compliance_core__compliance_vulnerability\"). A run reads ids from these and fills facts on these. A type "
+            "that is not installed is named in the run record and skipped. At least one when the grid read is on.",
+            "uniqueItems": True,
+            "items": {"type": "string", "pattern": _TYPE_SLUG},
+        },
+        "grid_enrich_enabled": {
+            "type": "boolean",
+            "title": "Write facts to the grid",
+            "description": "Whether a run fills the facts the grid's vulnerability nodes lack (CVSS, CWE, SSVC, KEV, EPSS, "
+            "aliases, record dates and text) from the local datasets, and lands the issuers' ratings and VEX statements. "
+            "It never creates or deletes a vulnerability node. Needs the grid read: a run refuses a configuration that "
+            "turns this on with the grid read off.",
+        },
         "cvss_source_precedence": {
             "type": "array",
             "title": "CVSS source precedence",
@@ -175,6 +210,10 @@ class PrecedenceRefusedError(RuntimeError):
     """The configuration ranks a source over one the overwrite list does not name (req-vuln-mosaic-enrich-14)."""
 
 
+class GridChoicesRefusedError(RuntimeError):
+    """The configuration turns the grid write on with the read off, or the read on with no type (req-vuln-mosaic-enrich-23)."""
+
+
 class CvssSourceRefusedError(RuntimeError):
     """The configuration ranks a CSAF VEX publisher while the csaf_vex source is off (req-vuln-mosaic-enrich-19)."""
 
@@ -205,6 +244,41 @@ def precedence_problem(settings: dict[str, Any]) -> str | None:
     return f"cvss_source_precedence and cvss_overwrite_sources disagree: {pairs}. Add each to cvss_overwrite_sources, or drop it from the precedence."
 
 
+def grid_problem(settings: dict[str, Any]) -> str | None:
+    """The sentence refusing a configuration whose grid choices contradict each other, or None (`-23`)."""
+    if settings["grid_enrich_enabled"] and not settings["grid_enabled"]:
+        return (
+            "grid_enrich_enabled is true while grid_enabled is false: the grid write fills the nodes the grid read "
+            "finds, so it cannot run without it. Turn grid_enabled on, or grid_enrich_enabled off."
+        )
+    if settings["grid_enabled"] and not settings["grid_vulnerability_types"]:
+        return (
+            "grid_enabled is true while grid_vulnerability_types is empty: there is no type to read. Name at least "
+            "one type (e.g. compliance_core__compliance_vulnerability), or turn grid_enabled off."
+        )
+    return None
+
+
+def grid_settings(settings: dict[str, Any]) -> GridSettings:
+    """The run configuration's grid choices, each required by the schema (v5), none defaulted."""
+    return GridSettings(
+        enabled=bool(settings["grid_enabled"]),
+        vulnerability_types=tuple(settings["grid_vulnerability_types"]),
+        enrich=bool(settings["grid_enrich_enabled"]),
+    )
+
+
+def _require_grid_choices(settings: dict[str, Any]) -> dict[str, Any]:
+    """Step 4->5: version 5 adds ``grid_enabled``, ``grid_vulnerability_types`` and ``grid_enrich_enabled``, which
+    nothing may default (explicit over silent, Q85c): they were the settings file's, where leaving them out meant on.
+    A version 4 configuration is refused until an operator states all three and saves it at 5."""
+    raise ValueError(
+        "declare grid_enabled (true or false), grid_vulnerability_types (a list of entity-type slugs, e.g. "
+        "compliance_core__compliance_vulnerability) and grid_enrich_enabled (true or false); they moved here from "
+        "settings.json's grid block, and version 5 has no default for them"
+    )
+
+
 def _carry_forward(settings: dict[str, Any]) -> dict[str, Any]:
     """Step 3->4: version 4 adds the optional ``max_nodes_per_run`` (req-vuln-mosaic-enrich-22). A version 3
     configuration is valid as it stands, and not setting the field means no limit, so nothing is added to it."""
@@ -217,9 +291,14 @@ class VulnMosaicRefreshCollector(CollectorBase):
     # configurable collector's configurations are an operator's (req-tap-cares-runconfig-seed-guard-2): the editor,
     # the API or a boot profile `configurations` entry, never this plugin's seed. The dataset and mirror settings
     # stay in the operator settings file.
-    CONFIG_SCHEMA_VERSION: ClassVar[int] = 4
+    CONFIG_SCHEMA_VERSION: ClassVar[int] = 5
     CONFIG_SCHEMA: ClassVar[dict[str, Any]] = REFRESH_CONFIG_SCHEMA
-    CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {2: _require_precedence, 3: _require_csaf_concurrency, 4: _carry_forward}
+    CONFIG_MIGRATIONS: ClassVar[dict[int, Any]] = {
+        2: _require_precedence,
+        3: _require_csaf_concurrency,
+        4: _carry_forward,
+        5: _require_grid_choices,
+    }
     # One run at a time (req-tap-cares-runconfig-concurrency-1): overlapping runs would race the same
     # grid writes, whichever configuration each runs.
     OVERLAP_WITHIN_CONFIGURATION = False
@@ -234,6 +313,12 @@ class VulnMosaicRefreshCollector(CollectorBase):
         """
         ctx.declare_no_surfaces()
         ctx.report.info(_SITE_STARTED, "RUN_STARTED", "Refreshing the local vulnerability datasets.")
+        contradiction = grid_problem(self.config.settings)
+        if contradiction is not None:
+            # Before any source or grid work: a write that could not run is refused, never silently skipped (-23).
+            ctx.report.set_summary(contradiction[:400])
+            ctx.report.error(_SITE_GRID_CHOICES, "GRID_CHOICES_DISAGREE", contradiction)
+            raise GridChoicesRefusedError(contradiction)
         refused = precedence_problem(self.config.settings)
         if refused is not None:
             # Before any source or grid work: a ranking that would silently not apply is refused, never run (-14).
@@ -241,7 +326,7 @@ class VulnMosaicRefreshCollector(CollectorBase):
             ctx.report.error(_SITE_PRECEDENCE, "PRECEDENCE_DISAGREES_WITH_OVERWRITE", refused)
             raise PrecedenceRefusedError(refused)
         try:
-            settings = load_settings()
+            settings = replace(load_settings(), grid=grid_settings(self.config.settings))
         except PluginDataDirectoryError as exc:
             # Core hands the directory out and provisions it at boot; this plugin never creates it (req-vuln-mosaic-data-home).
             ctx.report.set_summary(f"The plugin data directory is not available; no source was fetched: {exc}"[:400])
@@ -269,8 +354,16 @@ class VulnMosaicRefreshCollector(CollectorBase):
         sources = tuple(self.config.settings["cvss_overwrite_sources"])  # required by the schema
         precedence = tuple(self.config.settings["cvss_source_precedence"])  # required by the schema (v2)
         limit = self.config.settings.get("max_nodes_per_run")  # optional (v4): absent is no limit, never a default
+        # The patches land through the run's own context, a GRIFT `updates` document at a time, so they are the
+        # run's results and count in results_written (req-vuln-mosaic-enrich-24). A refused document is returned,
+        # not raised: the write names the node the grid refused and goes on.
         writer = functools.partial(
-            enrich_grid, overwrite_sources=sources, precedence=precedence, max_nodes_per_run=limit, progress=progress
+            enrich_grid,
+            submit=functools.partial(ctx.submit_grift, on_rejection="return"),
+            overwrite_sources=sources,
+            precedence=precedence,
+            max_nodes_per_run=limit,
+            progress=progress,
         )
         concurrency = int(self.config.settings["csaf_vex_max_concurrent_requests"])  # required by the schema (v3)
         try:
@@ -300,6 +393,12 @@ class VulnMosaicRefreshCollector(CollectorBase):
     def self_test(cls, config: CollectorConfig) -> CollectorSelfTestResult:
         checks = []
         home = None
+        grid_keys = ("grid_enabled", "grid_vulnerability_types", "grid_enrich_enabled")
+        contradiction = grid_problem(config.settings) if all(key in config.settings for key in grid_keys) else None
+        if contradiction is not None:
+            checks.append(check_fail("GRID_CHOICES_DISAGREE", contradiction, readiness_status=CollectorReadinessStatus.MISCONFIGURED))
+        elif all(key in config.settings for key in grid_keys):
+            checks.append(check_pass("GRID_CHOICES_AGREE", "The grid read and the grid write are configured consistently."))
         refused = precedence_problem(config.settings) if "cvss_source_precedence" in config.settings else None
         if refused is not None:
             checks.append(check_fail("PRECEDENCE_DISAGREES_WITH_OVERWRITE", refused, readiness_status=CollectorReadinessStatus.MISCONFIGURED))
@@ -371,9 +470,10 @@ def _scope(phase: str) -> Scope:
 def _declared_scopes(settings: Settings) -> dict[str, Scope]:
     """What this run will do, known before it starts, in run order, by phase name: the grid read, each enabled
     source, then the grid write's phases (the CSAF plan only when that source is on) and the statements import."""
-    phases: list[str] = [GRID_READ] if settings.grid.enabled else []
+    grid = run_grid(settings)
+    phases: list[str] = [GRID_READ] if grid.enabled else []
     phases.extend(source_phase(name) for name in ORDER if settings.sources[name].enabled)
-    if settings.grid.enabled and settings.grid.enrich:
+    if grid.enabled and grid.enrich:
         phases.extend((GRID_ENRICH, RETIRE_ALAS))
         if settings.sources["csaf_vex"].enabled:
             phases.append(CSAF_PLAN)
@@ -458,7 +558,6 @@ def _report_data(report: RunReport) -> dict[str, Any]:
                 "patched": report.enrich.patched,
                 "unchanged": report.enrich.unchanged,
                 "failed": report.enrich.failed,
-                "lists_deferred": report.enrich.lists_deferred,
                 "stopped_early": report.enrich.stopped_early,
                 "unresolved": report.enrich.unresolved,
                 "fields": report.enrich.fields,

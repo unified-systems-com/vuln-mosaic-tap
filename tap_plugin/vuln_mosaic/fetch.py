@@ -126,12 +126,13 @@ class Fetcher:
         try:
             body = _read(response, max_bytes + 1, url)
             header_map = {k.lower(): v for k, v in response.headers.items()}
+            # Inside the accounted block: a body over the cap is a failed request, and is counted as one.
+            if len(body) > max_bytes:
+                raise FetchError(f"{url}: body larger than {max_bytes} bytes")
             read_whole = True
         finally:
             response.close()
             self._account(started, len(body), not read_whole)
-        if len(body) > max_bytes:
-            raise FetchError(f"{url}: body larger than {max_bytes} bytes")
         return body, header_map
 
     def download(
@@ -159,12 +160,13 @@ class Fetcher:
             with open(dest, "xb") as out:
                 _copy(response, out, digest, max_bytes, url)
                 size = out.tell()
+            # Inside the accounted block: a body shorter than it declared is a failed request, and is counted as one.
+            if declared is not None and declared.isdigit() and int(declared) != size:
+                raise FetchError(f"{url}: truncated ({size} of {declared} bytes)")
             read_whole = True
         finally:
             response.close()
             self._account(started, size, not read_whole)
-        if declared is not None and declared.isdigit() and int(declared) != size:
-            raise FetchError(f"{url}: truncated ({size} of {declared} bytes)")
         return Downloaded(digest.hexdigest(), size, header_map)
 
 

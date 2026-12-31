@@ -81,15 +81,23 @@ The CVE panel shows the same notice wherever it shows NVD data.
 
 ## Configuring the refresh
 
-`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 4. The three settings below are required, and nothing defaults any of them. A fourth, `max_nodes_per_run`, is optional: leave it out and a run patches every vulnerability node it can, a batch at a time; set it and a run stops after patching that many and leaves the rest for the next run. Up to v0.14.5 this limit was `grid.enrich.max_nodes_per_run` in `settings.json` with a default of 2000; a `settings.json` that still names it is refused, so remove that line (and set `max_nodes_per_run` in the run configuration if you want a limit):
+`vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 5. The six settings below are required, and nothing defaults any of them. A seventh, `max_nodes_per_run`, is optional: leave it out and a run patches every vulnerability node it can, a batch at a time; set it and a run stops after patching that many and leaves the rest for the next run.
+
+**Upgrading from v0.14.x (breaking).** This release needs tap 0.10 and runs on a fresh 0.10 grid only. What a run does with the grid moved out of `settings.json` into the run configuration: `grid.enabled` is now `grid_enabled`, `grid.vulnerability_types` is `grid_vulnerability_types`, and `grid.enrich.enabled` is `grid_enrich_enabled`. In `settings.json` leaving them out meant on, for `compliance_core__compliance_vulnerability`; the run configuration has no default for any of them, so state all three. A `settings.json` that still has a `grid` block is refused, so remove the block. A configuration at version 4 is refused at run start until it is re-saved at version 5 with the three fields. A run also refuses `grid_enrich_enabled: true` with `grid_enabled: false` (that combination used to write nothing, silently), and `grid_enabled: true` with an empty type list.
 
 ```json
 {
+  "grid_enabled": true,
+  "grid_vulnerability_types": ["compliance_core__compliance_vulnerability"],
+  "grid_enrich_enabled": true,
   "cvss_overwrite_sources": ["Qualys knowledge base", "CNA", "CISA-ADP"],
   "cvss_source_precedence": ["CNA", "CISA-ADP", "NVD"],
   "csaf_vex_max_concurrent_requests": 4
 }
 ```
+
+- `grid_enabled`, `grid_vulnerability_types`, `grid_enrich_enabled` (v5): whether a run reads the vulnerability ids on the grid, from which entity types, and whether it then fills the facts those nodes lack. The read and the write have no limit of their own: a run reads every node of every listed type, a page at a time. If the grid ever returns a page that does not move the read forward, the read ends there and the run report says so (`GRID_WRITE_READ_STALLED`, `RATINGS_READ_STALLED`), so a part read is never shown as a whole one. Two costs grow with the grid and nothing caps them: the ids read are held in memory for the run (about 100 bytes an id), and every id the grid has ever held stays wanted and is refreshed on every run, even after its node is gone.
+- The facts are written as GRIFT updates through the run, so they are the run's results: the run's written count includes them, and a node that changed or was deleted between the read and the write is refused alone, named in the run report, and picked up by the next run.
 
 - `csaf_vex_max_concurrent_requests` (v3, George Q59): how many CSAF VEX documents are fetched at once from one publisher. It's an integer of 1 or more, required even when `csaf_vex` is off. **Upgrading from v0.13.x:** every existing configuration is at version 2 and is refused at run start until it's re-saved at version 3 with this key.
 - `cvss_source_precedence` (v2): the order in which CVSS sources are preferred: `CNA`, `CISA-ADP`, `NVD`, and a configured CSAF VEX publisher as `CSAF:<namespace>`, the namespace its provider metadata states. A publisher is used only when listed here, and the record's `cvss_source` is then that same string. The `csaf_vex` source must be enabled with that publisher's feed, or the run refuses the configuration. For example, to take Amazon Linux's score only where the CVE record and NVD give none, rank it last and, since it is ranked below the others, list every source below the first in `cvss_overwrite_sources` (`req-vuln-mosaic-enrich-14`):
