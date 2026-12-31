@@ -15,6 +15,8 @@ quarantined and the held copy kept. Off by default; the tracker states no rate l
 
 from __future__ import annotations
 
+from collections import Counter
+
 from tap_plugin.vuln_mosaic.fetch import FetchError
 from tap_plugin.vuln_mosaic.ids import validate_cve_id
 from tap_plugin.vuln_mosaic.integrity import MAX_RECORD_BYTES, IntegrityError
@@ -35,6 +37,7 @@ _SITE_FAILED = "0b6c"
 _SITE_QUARANTINED = "f1d4"
 _SITE_ABSENT = "3c7e"
 _SITE_START = "9a20"
+_SITE_ALL_FAILED = "5e09"
 
 
 class Refused(Exception):
@@ -61,17 +64,19 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
     ctx.progress.info(_SITE_START, "UBUNTU_TRACKER_READING", f"{SOURCE}: {len(ids)} grid CVE(s) to check, one file each.", {"grid_ids": len(ids)})
     fetcher = ctx.fetcher_factory(HOSTS)
     refused: str | None = None
+    answers: Counter[str] = Counter()  # how each per-file request ended: "ok", "404", or the failing HTTP status
     for cve_id in ids:
         last = store.get_meta(checked_key(cve_id))
         if last and store.get(cve_id) is not None and not is_stale(last, cfg.max_age_days, ctx.now()):
             _bump(ctx, counts, "unchanged")
             continue
         try:
-            _one(ctx, fetcher, store, cve_id, counts, outcome)
+            _one(ctx, fetcher, store, cve_id, counts, outcome, answers)
         except Refused as exc:
             refused = str(exc)
             ctx.progress.warn(_SITE_REFUSED, "UBUNTU_TRACKER_REFUSED", refused, {"cve": cve_id})
             break
+    _say_once(ctx, answers)
     if refused is None and not counts["failed"] and not counts["quarantined"]:
         now = to_iso(ctx.now())
         with store.transaction():
@@ -87,7 +92,26 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
     return outcome
 
 
-def _one(ctx: RunContext, fetcher: object, store: RecordStore, cve_id: str, counts: dict[str, int], outcome: SourceOutcome) -> None:
+def _say_once(ctx: RunContext, answers: Counter[str]) -> None:
+    """When every request of the run failed with one HTTP status, say so once: that is the server or the
+    connection, not the CVEs (vuln-mosaic-tap#150, after #138, where every file answered 421). The per-file
+    warnings stay, nothing stops early, and one failed request alone is already said by its own warning."""
+    made = sum(answers.values())
+    if made < 2 or len(answers) != 1:
+        return
+    (status,) = answers
+    if not status.isdigit() or status == "404":
+        return
+    ctx.progress.warn(
+        _SITE_ALL_FAILED, "UBUNTU_TRACKER_ALL_REQUESTS_FAILED",
+        f"{SOURCE}: all {made} requests failed with HTTP {status}; this points at the server or the connection, not at the CVEs",
+        {"requests": made, "status": int(status)},
+    )
+
+
+def _one(
+    ctx: RunContext, fetcher: object, store: RecordStore, cve_id: str, counts: dict[str, int], outcome: SourceOutcome, answers: Counter[str]
+) -> None:
     held_dir = store.get_meta(path_key(cve_id))
     order = ([held_dir] if held_dir in DIRECTORIES else []) + [d for d in DIRECTORIES if d != held_dir]
     for directory in order:
@@ -96,6 +120,7 @@ def _one(ctx: RunContext, fetcher: object, store: RecordStore, cve_id: str, coun
         except FetchError as exc:
             if exc.status in REFUSED:
                 raise Refused(f"the Ubuntu CVE Tracker refused with HTTP {exc.status}; stopped for this run") from None
+            answers[str(exc.status) if exc.status is not None else "no answer"] += 1
             if exc.status == 404:
                 continue
             # Not an answer about the file: the held copy is kept and nothing is withdrawn (vuln-mosaic-tap#106).
@@ -107,6 +132,7 @@ def _one(ctx: RunContext, fetcher: object, store: RecordStore, cve_id: str, coun
                 {"cve": cve_id, "reason": str(exc)[:300], "status": exc.status},
             )
             return
+        answers["ok"] += 1
         try:
             parse_uct(body, cve_id)
         except IntegrityError as exc:
