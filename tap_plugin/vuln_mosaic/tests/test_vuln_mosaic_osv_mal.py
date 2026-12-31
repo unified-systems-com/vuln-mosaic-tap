@@ -215,7 +215,7 @@ def test_a_cwe_list_the_node_already_has_is_not_replaced(home) -> None:
     facts = facts_for(MAL, home, precedence=LEGACY_ORDER).values
     assert "cwes" in plan_patch({"cwes": None}, facts)
     assert "cwes" not in plan_patch({"cwes": ["CWE-1104"]}, facts)
-    assert "cwes" not in plan_patch({"cwes": []}, facts)  # observed-empty is an observation
+    assert plan_patch({"cwes": []}, facts)["cwes"] == [MALWARE_CWE]  # an empty list names no CWE: unobserved (VM-24)
 
 
 @pytest.mark.spec("req-vuln-mosaic-osv-mal-2")

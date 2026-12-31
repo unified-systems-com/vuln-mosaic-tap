@@ -73,6 +73,8 @@ KEV_GROUP = ("kev", "kev_added", "kev_catalog_version", "kev_due_date", "kev_req
 EPSS_GROUP = ("epss_score", "epss_percentile", "epss_date")
 #: Written by its own rule in ``plan_patch`` (it only grows), not by the fill rule.
 ALIASES = "aliases"
+#: Filled when the node has none, and when the list it has is empty (``_no_cwe``).
+CWES = "cwes"
 _GROUPED = {*CVSS_GROUP, *KEV_GROUP, *EPSS_GROUP, ALIASES}
 MAX_TEXT = 20_000
 
@@ -139,7 +141,7 @@ def _cve_facts(cve_id: str, home: Path | None, facts: Facts) -> ParsedRecord | N
     values["published_at"] = _clip(parsed.date_published)
     values["record_updated_at"] = _clip(parsed.date_updated)
     values["record_url"] = f"https://cveawg.mitre.org/api/cve/{cve_id}"
-    if parsed.cwes is not None:
+    if parsed.cwes:  # a problem-type block naming no CWE id is not a CWE list: nothing is written (VM-24)
         values["cwes"] = list(parsed.cwes)
     if parsed.ssvc is not None:
         values["ssvc_exploitation"] = parsed.ssvc.exploitation
@@ -168,7 +170,8 @@ def _nvd_cwe_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
     The CVE record's own CWEs always win: this reads NVD only when the record gave no CWE id (it has no problem
     types, or lists none), and writes only a non-empty list, so a CVE NVD has not analysed stays unobserved. A
     record cvelistV5 rejected adds none, and neither does one NVD rejected or does not hold. Like every fact it
-    only fills: a ``cwes`` the node already has, an empty list included, is left alone."""
+    only fills: a ``cwes`` list the node already has is left alone. An empty list is not one: it names no CWE, so it
+    is unobserved and is filled (``plan_patch``, VM-24)."""
     if facts.record_state == REJECTED or facts.values.get("cwes"):
         return
     result = get_nvd(cve_id, home=home)
@@ -287,7 +290,7 @@ def _advisory_facts(ghsa_id: str, home: Path | None, facts: Facts) -> ParsedAdvi
         "published_at": _clip(advisory.published),
         "record_updated_at": _clip(advisory.modified),
         "record_url": f"https://github.com/advisories/{ghsa_id}",
-        "cwes": list(advisory.cwe_ids),
+        "cwes": list(advisory.cwe_ids) or None,  # an advisory naming no CWE writes no list (VM-24)
     }
     values.update(_score(advisory.best_cvss, "GitHub advisory"))
     facts.values.update({k: v for k, v in values.items() if v is not None})
@@ -448,6 +451,19 @@ def _grown_aliases(held: object, ours: object) -> list[str] | None:
     return [*held, *missing] if missing else None
 
 
+def _no_cwe(held: object) -> bool:
+    """True for a held ``cwes`` that names no CWE: an empty list, or its JSON text as Gryphon may hand it back.
+
+    Such a list is unobserved, not an observation that the vulnerability has no weakness: no source this plugin
+    reads says that, and one written before a source had the CWE would otherwise block it for good (VM-24)."""
+    if isinstance(held, str):
+        try:
+            held = json.loads(held)
+        except ValueError:
+            return False
+    return isinstance(held, list) and not held
+
+
 def plan_patch(
     current: Mapping[str, Any], facts: Mapping[str, Any], *, overwrite_sources: Collection[str] = ()
 ) -> dict[str, Any]:
@@ -459,7 +475,9 @@ def plan_patch(
     for name in FIELDS:
         if name in _GROUPED or name not in facts or facts[name] is None:
             continue
-        if current.get(name) is None:
+        if name == CWES and not facts[name]:
+            continue  # an empty list is never written, whichever source offered it (VM-24)
+        if current.get(name) is None or (name == CWES and _no_cwe(current[name])):
             patch[name] = facts[name]
     if all(name in facts for name in CVSS_GROUP) and all(current.get(name) is None for name in CVSS_GROUP):
         patch.update({name: facts[name] for name in CVSS_GROUP if name in facts})
