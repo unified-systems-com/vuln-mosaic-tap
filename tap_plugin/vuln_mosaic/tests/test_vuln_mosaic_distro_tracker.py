@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -301,7 +302,30 @@ class TestUbuntuListings:
         body, _ = _listing("active", ("CVE-2099-0012", "CVE-2099-0012.orig", "README"))
         assert ubuntu_source.listed(body, "active") == {"CVE-2099-0012"}
         assert ubuntu_source.listed(_listing("active", ("CVE-2099-0012",), whole=False)[0], "active") is None
-        assert ubuntu_source.listed(_listing("retired", ("CVE-2099-0012",))[0], "active") == set(), "another directory's rows are not this one's"
+        assert ubuntu_source.listed(_listing("retired", ("CVE-2099-0012",))[0], "active") is None, "another directory's rows are not this one's"
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda page: page.replace(b"'", b'"'),  # the same page with double-quoted attributes
+            lambda page: page.replace(b"class='ls-blob'", b"class='entry'"),  # a renamed link class
+            lambda page: re.sub(rb"<tr>.*?</tr>\n", b"", page),  # a whole page that names no entry at all
+            lambda page: page.replace(b"<div class='footer'>", b"<ul class='pager'><li><a href='?ofs=100'>[next]</a></li></ul><div class='footer'>"),
+        ],
+        ids=["double-quoted", "renamed-class", "no-rows", "paged"],
+    )
+    def test_a_whole_page_the_parser_does_not_account_for_is_unread(self, home, clock, change) -> None:
+        """vuln-mosaic-tap#149 review: a page that runs to its end but whose rows the parser cannot read, each and
+        every one, is not a list of everything. It must never read as "the tracker has none of these files"."""
+        page, headers = _listing("active", ("CVE-2099-0012",))
+        assert ubuntu_source.listed(page, "active") == {"CVE-2099-0012"}
+        assert ubuntu_source.listed(change(page), "active") is None
+        warned: list[str] = []
+        routes = {**_listings(), f"{TREE}active": (change(page), headers), f"{URL}active/{OPENSSL}": 404, f"{URL}retired/{OPENSSL}": 404, f"{URL}ignored/{OPENSSL}": 404}
+        ctx, opener = _ubuntu_ctx(home, clock, routes)
+        ctx.progress.warn = lambda site, code, text, data=None: warned.append(code)  # type: ignore[method-assign]
+        _refresh_ubuntu(ctx)
+        assert "UBUNTU_TRACKER_LISTING_UNREAD" in warned and len(_files(opener)) == 3, "absent only on three 404s"
 
 
 @pytest.mark.spec("req-vuln-mosaic-distro-tracker-3")
