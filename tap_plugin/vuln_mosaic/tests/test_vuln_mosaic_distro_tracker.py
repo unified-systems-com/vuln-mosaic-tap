@@ -23,7 +23,7 @@ from tap_plugin.vuln_mosaic.staleness import DatasetFacts
 from tap_plugin.vuln_mosaic.sources import debian_security_tracker as debian_source
 from tap_plugin.vuln_mosaic.sources import ubuntu_cve_tracker as ubuntu_source
 from tap_plugin.vuln_mosaic.store import RecordStore
-from tap_plugin.vuln_mosaic.tracker_debian import MAX_DOWNLOAD_BYTES, open_tracker, rows_for, word_for
+from tap_plugin.vuln_mosaic.tracker_debian import MAX_DOWNLOAD_BYTES, read_tracker, word_for
 from tap_plugin.vuln_mosaic.tracker_ubuntu import parse_uct, split_release
 
 from .conftest import FakeOpener, as_submit, fetcher_for, make_context, run_settings
@@ -301,14 +301,63 @@ class TestDebianFile:
         data = debian_slice()
         change(data)
         with pytest.raises(IntegrityError):
-            open_tracker(_gz_stream(data))
+            read_tracker(_gz_stream(data), (), ())
+
+    @pytest.mark.parametrize(
+        ("text", "named"),
+        [
+            ('{"a": {"CVE-2099-0001": {"releases": {}}}, "a": {}}', "given twice"),
+            ('{"a": {"CVE-2099-0001": {"releases": {}}, "CVE-2099-0001": {"releases": {}}}}', "given twice"),
+            ('{"a": {"CVE-2099-0001": {"releases": {}}}} x', "text after its closing brace"),
+            ('{"a": {"CVE-2099-0001": {"releases": {}}}', "cut off"),
+            ('{"a": {"CVE-2099-0001": {"releases": {', "cut off"),
+            ('{"a": {"CVE-2099-0001": 7}}', "no releases object"),
+            ('{"a": [1]}', "is not an object of ids"),
+            ('{"": {}}', "empty or given twice"),
+            ("[]", "is not an object of source packages"),
+            ("{}", "not a non-empty object"),
+            ("", "is not an object of source packages"),
+        ],
+    )
+    def test_what_a_whole_parse_let_through_or_hid_is_refused_by_name(self, text, named) -> None:  # type: ignore[no-untyped-def]
+        """Read as a stream, these have to be said: a name given twice (the whole parse kept the last, silently),
+        text after the end, and a file cut off at any depth."""
+        import io
+
+        with pytest.raises(IntegrityError, match=named):
+            read_tracker(io.BytesIO(text.encode()), (), ())
+
+    @pytest.mark.parametrize("read_bytes", [1, 7, 64, 1 << 20])
+    def test_the_streamed_read_keeps_exactly_the_rows_a_whole_parse_gives(self, monkeypatch, read_bytes) -> None:  # type: ignore[no-untyped-def]
+        """Whatever the size of a read (down to a byte, so every entry and every multi-byte character straddles
+        one): the same rows, in the same order, as walking the whole parsed document."""
+        from tap_plugin.vuln_mosaic import tracker_debian
+
+        data = debian_slice()
+        data["examplelib"] = {"CVE-2099-0001": {"description": "naïve — ünïcode ✓", "releases": {"bookworm": {"status": "open", "urgency": "low"}}}}
+        ids, releases = _ids(data), ["bookworm", "trixie"]
+        expected: dict[str, list[tracker_debian.Row]] = {}
+        for package, entries in data.items():
+            for vuln_id, entry in entries.items():
+                if not vuln_id.startswith("CVE-"):
+                    continue
+                for release, rel in sorted(entry["releases"].items()):
+                    if release in releases:
+                        expected.setdefault(vuln_id, []).append(
+                            tracker_debian.Row(vuln_id, release, package, word_for(rel), rel.get("fixed_version"), rel["urgency"], rel.get("nodsa"), entry.get("scope"))
+                        )
+        monkeypatch.setattr(tracker_debian, "READ_BYTES", read_bytes)
+        got = read_tracker(_gz_stream(data), ids, releases)
+        assert got.rows == expected and expected, "the same rows in the same order"
+        assert (got.packages, got.ids) == (len(data), sum(len(v) for v in data.values()))
+        assert read_tracker(_gz_stream(data), (), ()).rows == {}, "the download check keeps nothing"
 
     def test_an_expansion_past_the_bound_is_refused(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
         from tap_plugin.vuln_mosaic import tracker_debian
 
         monkeypatch.setattr(tracker_debian, "MAX_EXPANDED_BYTES", 100)
         with pytest.raises(IntegrityError, match="exceeds the bound"):
-            open_tracker(_gz_stream(debian_slice()))
+            read_tracker(_gz_stream(debian_slice()), (), ())
 
     def test_the_bounds_are_the_ruled_ones(self) -> None:
         from tap_plugin.vuln_mosaic import tracker_debian
@@ -318,6 +367,11 @@ class TestDebianFile:
 
 def _ids(data: dict[str, Any]) -> set[str]:
     return {c for cves in data.values() for c in cves}
+
+
+def rows_for(data: dict[str, Any], cve_ids, releases):  # type: ignore[no-untyped-def]
+    """The rows the plugin's own read of this file keeps: the streamed read, as a run makes it."""
+    return read_tracker(_gz_stream(data), cve_ids, releases).rows
 
 
 def _gz(data: dict[str, Any]) -> bytes:
