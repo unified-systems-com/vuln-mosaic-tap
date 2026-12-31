@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.6](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.5...v0.14.6) (2026-12-31)
+
+
+### Bug Fixes
+
+* **refresh:** a read that ends at its bound says later rows may remain, not that they do ([58abbbf](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/58abbbf3f39093b82ca582e9066c7dcb8f426873))
+* **refresh:** the per-run patch limit is a run-configuration setting, and unset means no limit ([93d5cd8](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/93d5cd8b5d2bc5cd58e26257865038fd4996571f))
+* **refresh:** the per-run patch limit is a run-configuration setting, and unset means no limit ([a6d30f5](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a6d30f5bacd9d0cc3e6d265fa5d2dd165b4daa12))
+
 ## [0.14.5](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.4...v0.14.5) (2026-12-28)
 
 
