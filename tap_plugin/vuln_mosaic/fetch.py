@@ -74,6 +74,10 @@ class Downloaded:
 
 def default_opener(allowed_hosts: frozenset[str]) -> urllib.request.OpenerDirector:
     context = ssl.create_default_context()
+    # Offer HTTP/1.1 by ALPN, as the standard library's own default context does. A context passed in offers
+    # nothing unless told to, and a host that serves several names behind one address answers such a connection
+    # HTTP 421 (git.launchpad.net, vuln-mosaic-tap#138). Verification is untouched.
+    context.set_alpn_protocols(["http/1.1"])
     return urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=context), _AllowListRedirects(allowed_hosts)
     )
