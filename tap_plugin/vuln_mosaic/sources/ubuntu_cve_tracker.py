@@ -25,6 +25,7 @@ quarantined and the held copy kept. Off by default; the tracker states no rate l
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from collections import Counter
 
 from tap_plugin.vuln_mosaic.fetch import FetchError
@@ -45,13 +46,9 @@ LISTING = "https://git.launchpad.net/ubuntu-cve-tracker/tree/"
 #: The most one listing page may be: 256 MB (George, Q475a, 2026-12-31), the size ``gitops`` allows a git output.
 #: A page past it counts as unread: the run says so and asks file by file, so nothing is withdrawn or lost.
 MAX_LISTING_BYTES = 256 * 1024 * 1024
-#: One entry of a listing: its mode cell, then its link, whose class says file or directory and whose target is under
-#: the tracker's tree. ``_ROW`` counts the entries the page holds, ``_ENTRY`` the ones this parser can read.
-_ROW = re.compile(rb"<td class='ls-mode'>")
-_ENTRY = re.compile(rb"<td class='ls-mode'>[^<]*</td><td><a class='ls-(?:blob|dir)[^']*' href='/ubuntu-cve-tracker/tree/([a-z]+)/([^'/]+)'>")
 _CVE_FILE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}(?![\s\S])")
-_PAGER = re.compile(rb"class=['\"]pager['\"]")
 _TABLE, _FOOTER, _END = b"<table summary='tree listing'", b"<div class='footer'>", b"</html>"
+_TREE = "/ubuntu-cve-tracker/tree/"
 PUBLISHED, ABSENT = "published", "absent"
 REFUSED = frozenset({403, 429})
 
@@ -77,21 +74,89 @@ def checked_key(cve_id: str) -> str:
     return f"checked:{cve_id}"
 
 
+class _Listing(HTMLParser):
+    """One listing page, read with the standard library's parser, so quoting, case and attribute order are the
+    parser's business and not a pattern's. It keeps what ``listed`` needs to say the page was read whole:
+
+    - ``tables``: how many listing tables the page holds, and ``closed``, whether the one read was closed;
+    - ``rows``: one item per row of that table, each the links of an entry (class ``ls-blob`` or ``ls-dir``) the row
+      holds, or ``None`` for a row of header cells only;
+    - ``paged``: whether anything on the page is marked as a pager.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables = 0
+        self.closed = False
+        self.paged = False
+        self.rows: list[list[str] | None] = []
+        self._depth = 0  # table nesting inside the listing table; 0 is outside it
+        self._data_cells = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        given = dict(attrs)
+        classes = (given.get("class") or "").split()
+        if "pager" in classes:
+            self.paged = True
+        if tag == "table":
+            if self._depth:
+                self._depth += 1
+            elif given.get("summary") == "tree listing":
+                self.tables += 1
+                self._depth = 1
+            return
+        if self._depth != 1:
+            return
+        if tag == "tr":
+            self._end_row()
+            self.rows.append([])
+            self._data_cells = 0
+        elif tag == "td" and self.rows:
+            self._data_cells += 1
+        elif tag == "a" and self.rows and ("ls-blob" in classes or "ls-dir" in classes):
+            links = self.rows[-1]
+            assert links is not None
+            links.append(given.get("href") or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "table" and self._depth:
+            self._depth -= 1
+            if not self._depth:
+                self._end_row()
+                self.closed = True
+
+    def _end_row(self) -> None:
+        """A row with no data cell and no entry link is a header row."""
+        if self.rows and self.rows[-1] == [] and not self._data_cells:
+            self.rows[-1] = None
+
+
 def listed(body: bytes, directory: str) -> set[str] | None:
     """The CVE files a directory's listing page names, or None when the page was not read whole. Whole means the
     listing table began and the page ran to its footer and its closing tag, AND every entry on it was read: a page
-    cut short is not a list of everything, and neither is a page whose rows this parser does not understand. Either
-    must never read as "the tracker has none of these files" (vuln-mosaic-tap#149).
+    cut short is not a list of everything, and neither is a page whose rows are not all understood. Either must
+    never read as "the tracker has none of these files" (vuln-mosaic-tap#149).
 
-    So a page is unread when it holds no entry at all (git keeps no empty directory, so that is never a true
-    answer), when any entry is not a file or directory link of this directory in the shape read here (the page
-    changed, or is another directory's), or when it carries a pager (it is one page of several)."""
-    if _TABLE not in body or _FOOTER not in body or not body.rstrip().endswith(_END) or _PAGER.search(body):
+    So a page is unread unless all of this holds: it has exactly one listing table, closed; no pager (it would be one
+    page of several); the table's first row, and only that row, is a header; every other row holds exactly one
+    entry link, to a name directly under this directory; and there is at least one such row (git keeps no empty
+    directory, so none is never a true answer). One row in any other shape among thousands makes the page unread."""
+    if _TABLE not in body or _FOOTER not in body or not body.rstrip().endswith(_END):
         return None
-    entries = _ENTRY.findall(body)
-    if not entries or len(entries) != len(_ROW.findall(body)) or any(where.decode() != directory for where, _ in entries):
+    page = _Listing()
+    page.feed(body.decode("utf-8", "replace"))
+    page.close()
+    if page.tables != 1 or not page.closed or page.paged or len(page.rows) < 2 or page.rows[0] is not None:
         return None
-    names = (name.decode("utf-8", "replace") for _, name in entries)
+    prefix = f"{_TREE}{directory}/"
+    names: set[str] = set()
+    for links in page.rows[1:]:
+        if links is None or len(links) != 1 or not links[0].startswith(prefix):
+            return None
+        name = links[0][len(prefix) :]
+        if not name or "/" in name:
+            return None
+        names.add(name)
     return {name for name in names if _CVE_FILE.match(name)}
 
 
