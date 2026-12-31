@@ -146,8 +146,8 @@ def read_current(
     after, read = "", 0
     while True:
         got = execute(_statements_query(page), {"source": PRODUCER, "state": CURRENT, "after": after}).get("rows") or []
-        read += len(got)
         batch = _past(got, after)
+        read += len(batch)  # rows past the cursor: a repeated page is not counted as read again
         rows.extend(r for r in batch if keep(r["source_key"]))
         if len(got) < page:
             return rows  # a short page is the end
@@ -187,8 +187,8 @@ def read_current_ratings(
             ).get("rows")
             or []
         )
-        read += len(got)
         batch = _past(got, after)
+        read += len(batch)
         held.update((r["source_key"], r) for r in batch if r["source_key"].startswith(prefixes))
         if len(got) < page:
             return held  # a short page is the end

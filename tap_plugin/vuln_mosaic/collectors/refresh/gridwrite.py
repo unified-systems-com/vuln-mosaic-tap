@@ -105,15 +105,17 @@ def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult, progress
         try:
             while True:
                 rows = execute(_query(entity_type, PAGE), {"after": after, "eid": eid}).get("rows") or []
-                scanned += len(rows)
-                progress.set("grid_write.nodes_read", scanned)
                 for row in rows:
                     if not (isinstance(row, dict) and isinstance(row.get("eid"), str) and isinstance(row.get("vuln_id"), str)):
+                        scanned += 1
                         continue
                     if (row["vuln_id"], row["eid"]) <= (after, eid):
-                        continue  # not past what was asked for: already read, never handed on twice
+                        continue  # not past what was asked for: already read, never handed on or counted twice
+                    scanned += 1
+                    progress.set("grid_write.nodes_read", scanned)
                     row["type"] = entity_type
                     yield row
+                progress.set("grid_write.nodes_read", scanned)
                 last = rows[-1] if rows and isinstance(rows[-1], dict) else {}
                 key = (last.get("vuln_id"), last.get("eid"))
                 if len(rows) < PAGE:
@@ -240,12 +242,14 @@ def held_cna_ratings(execute: Execute, stalled: Callable[[str], None] | None = N
         held = {}
         for row in rows:
             key = row.get("source_key") if isinstance(row, dict) else None
-            # A key not past what was asked for was already read: it is never handed on twice.
-            if isinstance(key, str) and key > after and key.startswith("cna:"):
+            # A key not past what was asked for was already read: it is never handed on, or counted, twice.
+            if isinstance(key, str) and key <= after:
+                continue
+            scanned += 1
+            if isinstance(key, str) and key.startswith("cna:"):
                 held[key] = row
         if held:
             yield held
-        scanned += len(rows)
         last = rows[-1].get("source_key") if rows and isinstance(rows[-1], dict) else None
         if len(rows) < PAGE:
             break  # a short page is the end

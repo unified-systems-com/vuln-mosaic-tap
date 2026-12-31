@@ -52,7 +52,7 @@ def test_a_statement_read_that_does_not_advance_ends_is_told_and_hands_nothing_o
     rows = vex.read_current(grid.execute, keep=lambda key: True, page=2, stalled=told.append)
     assert [r["name"] for r in rows] == CVES[:2], "the part read is returned once; the repeated page adds nothing"
     assert len(grid.asked) == 2, "the page after the first is the same: the read ends there"
-    assert len(told) == 1 and "the read of the current statements stopped advancing after 4" in told[0]
+    assert len(told) == 1 and "the read of the current statements stopped advancing after 2 " in told[0]
     whole: list[str] = []
     assert [r["name"] for r in vex.read_current(StuckGrid(_statements(), []).execute, keep=lambda key: True, page=2, stalled=whole.append)] == CVES
     assert whole == [], "a read that reaches a short page is whole, and says nothing"
@@ -64,7 +64,7 @@ def test_a_rating_read_that_does_not_advance_ends_and_is_told() -> None:
     told: list[str] = []
     held = vex.read_current_ratings(grid.execute, prefixes=("alas:",), page=2, stalled=told.append)
     assert sorted(held) == [f"alas:{c}" for c in CVES[:2]] and len(grid.asked) == 2
-    assert len(told) == 1 and "the read of the current ratings stopped advancing after 4" in told[0]
+    assert len(told) == 1 and "the read of the current ratings stopped advancing after 2 " in told[0]
     assert vex.read_current_ratings(grid.execute, prefixes=("alas:",), page=2) == held, "with nobody to tell, it still ends"
 
 

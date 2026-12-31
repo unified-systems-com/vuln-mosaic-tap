@@ -445,7 +445,7 @@ def test_a_read_that_does_not_advance_ends_and_is_named(home, monkeypatch) -> No
         run_settings({}), home, execute=execute, submit=as_submit(grid.batch), facts=_facts, overwrite_sources=(), precedence=LEGACY_ORDER
     )
     assert len(calls) == 2, "the page after the first is the same: the read ends there"
-    stalled = [p for p in out.problems if "the read stopped advancing after 4 nodes" in p]
+    stalled = [p for p in out.problems if "the read stopped advancing after 2 nodes" in p]
     assert len(stalled) == 1 and "later nodes were not read or enriched this run" in stalled[0], "a part read is never a clean run"
     assert out.patched + out.unchanged + out.unresolved + out.failed <= 2, "the repeated page's nodes are not worked a second time"
 
