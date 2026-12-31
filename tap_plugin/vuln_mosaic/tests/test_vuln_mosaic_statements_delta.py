@@ -15,7 +15,6 @@ import pytest
 from tap_plugin.vuln_mosaic import ratings, vex, vex_delta
 from tap_plugin.vuln_mosaic.sources import ubuntu_cve_tracker as ubuntu_source
 
-from .conftest import GRID_ON
 from .test_vuln_mosaic_distro_tracker import SCENARIO, _seed, _ubuntu_store, both, data_dir, scenario_uct  # noqa: F401
 
 ORG = "00000000-0000-4000-8000-000000000004"
@@ -28,10 +27,9 @@ UBUNTU, DEBIAN = ubuntu_source.SOURCE, "debian_security_tracker"
 def _enrich(home: Any) -> Any:
     from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
 
-    from tap_grid.grift import grift_import
     from tap_grid.gryphon import execute_gryphon_raw
 
-    return gridwrite.enrich_grid(both(), home, execute=execute_gryphon_raw, submit=grift_import, overwrite_sources=(), precedence=("CNA",))
+    return gridwrite.enrich_grid(both(), home, execute=execute_gryphon_raw, overwrite_sources=(), precedence=("CNA",))
 
 
 def _land(home: Any) -> Any:
@@ -195,7 +193,7 @@ def _run(monkeypatch, home, enrich, refuses=lambda document: False, path="$.batc
 
     report = RunReport(enrich=enrich)
     monkeypatch.setattr(mod, "run_refresh", lambda **kw: replay(report, kw))
-    config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1, **GRID_ON})
+    config = replace(fake_config(), settings={"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1})
     ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
     submitted: list[dict[str, Any]] = []
 

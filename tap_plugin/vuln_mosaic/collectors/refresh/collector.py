@@ -451,6 +451,7 @@ def _submit_statements(ctx: CollectionContext, report: RunReport, progress: Prog
         progress.end(STATEMENTS, FAILED, reason="statements_rejected", message=text)
         report.statements = f"failed: {text}"
     else:
+        report.statements = f"partial: {refused} claim(s) were refused and {landed} landed"
         progress.end(
             STATEMENTS, PARTIAL, reason="statements_refused",
             message=f"{refused} claim(s) were refused and {landed} landed: {text}"[:400],

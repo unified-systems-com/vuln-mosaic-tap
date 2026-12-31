@@ -302,6 +302,28 @@ class TestWithdrawal:
         quiet = _write(Grid([_node(CVE)], held=[_held(k) for k in keys]), _facts_with({CVE: (FOUND, ())}))
         assert quiet.ratings_withdrawn == 2 and not any("may not have been read" in p for p in quiet.problems)
 
+    @pytest.mark.spec("req-vuln-mosaic-ratings-7")
+    def test_a_held_ratings_read_that_stopped_early_skips_nothing_and_says_so(self, monkeypatch) -> None:
+        """0.14 line: the held ratings are read up to a bound. Read whole, a rating the grid holds as planned, with
+        its edge, is not sent again (VM-22); read in part, nothing is skipped, every rating is sent, and the run
+        says so."""
+
+        class Linked(Grid):
+            def execute(self, query, inputs):
+                if "-[e:" in query:  # the edge read: every held rating has its edge
+                    return {"rows": [{"source_key": r["source_key"]} for r in self.held]}
+                return super().execute(query, inputs)
+
+        key = f"cna:{ORG}:{CVE}#{POLICY}"
+        facts = _facts_with({CVE: (FOUND, (CnaRating(ORG, "examplevendor", "Low", POLICY),))})
+        whole = _write(Linked([_node(CVE)], held=[_held(key, "Low")]), facts)
+        assert (whole.ratings_current, whole.ratings_unchanged, whole.grift_nodes) == (0, 1, [])
+        monkeypatch.setattr(gridwrite, "PAGE", 1)
+        monkeypatch.setattr(gridwrite, "MAX_ROWS", 1)  # exactly the rating held: whether more exist is not known
+        part = _write(Linked([_node(CVE)], held=[_held(key, "Low")]), facts)
+        assert (part.ratings_current, part.ratings_unchanged, len(part.grift_nodes)) == (1, 0, 1)
+        assert any("no CNA rating is skipped as unchanged and every one is sent" in p for p in part.problems), part.problems
+
     def test_an_unreadable_held_list_withdraws_nothing(self) -> None:
         grid = Grid([_node(CVE)])
 
