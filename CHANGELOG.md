@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.9](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.8...v0.15.9) (2026-12-31)
+
+
+### Bug Fixes
+
+* an Ubuntu listing page that is not valid UTF-8 is unread ([c43640f](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c43640f4d96721d9552815148ecff5b379427368))
+
 ## [0.15.8](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.7...v0.15.8) (2026-12-31)
 
 
