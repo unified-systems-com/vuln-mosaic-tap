@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from tap_plugin.vuln_mosaic.fetch import Fetcher
+from tap_plugin.vuln_mosaic.files import publish_run_policy
 from tap_plugin.vuln_mosaic.gitops import Git
 from tap_plugin.vuln_mosaic.home import resolve_home
 from tap_plugin.vuln_mosaic.locking import writer_lock
@@ -70,8 +71,14 @@ def run_refresh(
     grid_writer: Callable[[Settings, Path], EnrichResult] | None = None,
     progress: Progress | None = None,
     csaf_max_concurrent_requests: int | None = None,
+    policy: str | None = None,
 ) -> RunReport:
-    """Run every enabled source once under the writer lock. One source failing never skips the rest."""
+    """Run every enabled source once under the writer lock. One source failing never skips the rest.
+
+    ``policy`` is the policy file's text for a collector run (``settings.policy_text``): it is written as the first
+    act under the lock, so a run that never got the lock, or was refused before this call, leaves the last run's
+    policy in place (req-vuln-mosaic-run-policy-3). Raises ``files.RunPolicyUnwritten`` when it cannot be written.
+    """
     root = resolve_home(home)
     settings = settings or load_settings(root)
     if settings.policy_from is None:
@@ -84,6 +91,9 @@ def run_refresh(
     progress = progress or Progress()
     report = RunReport()
     with writer_lock(root):
+        if policy is not None:
+            # Only a run that holds the lock and passed every start check says what "the last run" did.
+            publish_run_policy(root, policy)
         # Read the grid only once this run holds the lock, so a busy lock costs no grid query.
         grid_ids = _read_grid(settings, grid_reader, report, progress)
         ctx = RunContext(root, settings, now, fetcher_factory, git_factory, grid_ids, progress, csaf_max_concurrent_requests)

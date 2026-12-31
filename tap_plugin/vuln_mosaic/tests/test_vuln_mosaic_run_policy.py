@@ -129,27 +129,85 @@ def test_a_run_refuses_the_leftover_file_and_names_each_value_it_holds(home, mon
 @pytest.mark.spec("req-vuln-mosaic-run-policy-3")
 def test_a_run_writes_the_policy_it_uses_before_any_source(home, monkeypatch) -> None:
     from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+    from tap_plugin.vuln_mosaic.outcome import GridRead
 
     home.mkdir(parents=True, exist_ok=True)
     seen: list[object] = []
 
     def refresh(**kw):  # type: ignore[no-untyped-def]
-        seen.append(read_policy(home))
-        raise mod.LockBusy()
+        # The real refresh with the policy the collector handed it; the grid read is the first thing after the write.
+        return run_refresh(home, settings=kw["settings"], policy=kw["policy"], grid_reader=lambda _: seen.append(read_policy(home)) or GridRead())
 
-    chosen = {"nvd": {"enabled": True, "max_age_days": 9}, "kev": {"enabled": False}}
+    chosen = {"nvd": {"enabled": False, "max_age_days": 9}, "kev": {"enabled": False}, "cvelist": {"enabled": False}, "epss": {"enabled": False}}
     ctx, _, _ = collector_run(mod, monkeypatch, home, settings={"immediate_fetch": True}, raw_sources=chosen, refresh=refresh)
     (held,) = seen
-    assert held is not None, "written before the refresh starts"
+    assert held is not None, "written before the grid is read or any source starts"
     policy, configuration = held
     assert configuration == str(ctx.config.run_configuration_entity_id)
-    assert policy["nvd"].enabled and policy["nvd"].max_age_days == 9 and not policy["kev"].enabled
+    assert policy["nvd"].max_age_days == 9 and not policy["kev"].enabled
     outside = load_settings(home)
     assert outside.policy_from == configuration and outside.immediate_fetch is True
-    assert outside.sources["nvd"].max_age_days == 9 and outside.sources["cvelist"].enabled
+    assert outside.sources["nvd"].max_age_days == 9 and not outside.sources["cvelist"].enabled
     written = json.loads((home / "run-policy.json").read_text())
     assert set(written) == {"version", "written_at", "run_configuration", "sources"} and written["sources"] == sources_config(chosen)
     assert sorted(p.name for p in home.iterdir() if "policy" in p.name) == ["run-policy.json"], "no half-written file is left"
+
+
+@pytest.mark.spec("req-vuln-mosaic-run-policy-3")
+def test_a_run_locked_out_leaves_the_last_run_s_policy(home) -> None:
+    """vuln-mosaic-tap#142 review: only a run that holds the writer lock says what the last run did."""
+    from tap_plugin.vuln_mosaic.locking import LockBusy, writer_lock
+
+    from .conftest import run_settings as as_a_run
+
+    write_run_policy(home, {"ghsa": {"enabled": True}})
+    before = (home / "run-policy.json").read_text()
+    other = policy_text(sources_config({"ghsa": {"enabled": False}}), "11111111-1111-4111-8111-111111111111", "2026-01-02T00:00:00+00:00")
+    with writer_lock(home), pytest.raises(LockBusy):
+        run_refresh(home, settings=as_a_run({}), policy=other)
+    assert (home / "run-policy.json").read_text() == before and load_settings(home).policy_from == TEST_RUN_CONFIGURATION
+
+
+@pytest.mark.spec("req-vuln-mosaic-run-policy-3")
+def test_a_run_refused_at_its_start_leaves_the_last_run_s_policy(home, monkeypatch) -> None:
+    """A run refused by a later start check (a ranked CSAF publisher with no feed) fetched nothing, so it is not
+    "the last run" for a lookup or the command."""
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+
+    from tap_cares.run_context import CollectionContext
+
+    from .test_vuln_mosaic_csaf_cvss import CSAF
+
+    write_run_policy(home, {"ghsa": {"enabled": True}})
+    before = (home / "run-policy.json").read_text()
+    monkeypatch.setattr(mod, "run_refresh", lambda **kw: pytest.fail("ran"))
+    config = replace(fake_config(), settings={**BASE, "cvss_overwrite_sources": [CSAF], "cvss_source_precedence": ["CNA", CSAF]})
+    ctx = CollectionContext(config, collector_class=mod.VulnMosaicRefreshCollector, registry_key="vuln_mosaic:refresh", run=None)
+    with pytest.raises(mod.CvssSourceRefusedError):
+        mod.VulnMosaicRefreshCollector(config).run(ctx)
+    assert (home / "run-policy.json").read_text() == before
+
+
+@pytest.mark.spec("req-vuln-mosaic-run-policy-3")
+def test_a_policy_that_cannot_be_written_stops_the_run_before_any_source(home, monkeypatch) -> None:
+    from tap_plugin.vuln_mosaic import refresh as refresh_mod
+    from tap_plugin.vuln_mosaic.collectors.refresh import collector as mod
+
+    home.mkdir(parents=True, exist_ok=True)
+    read: list[int] = []
+
+    def unwritable(_home, _text):  # type: ignore[no-untyped-def]
+        raise files.RunPolicyUnwritten("read-only file system")
+
+    monkeypatch.setattr(refresh_mod, "publish_run_policy", unwritable)
+
+    def refresh(**kw):  # type: ignore[no-untyped-def]
+        return run_refresh(home, settings=kw["settings"], policy=kw["policy"], grid_reader=lambda _: read.append(1))
+
+    ctx, sealed, _ = collector_run(mod, monkeypatch, home, settings={}, refresh=refresh)
+    assert read == [] and sealed.status == "failed"
+    (error,) = [e for e in ctx.report.entries("error") if e["message_code"] == "RUN_POLICY_UNWRITTEN"]
+    assert "read-only file system" in error["message"]
 
 
 @pytest.mark.spec("req-vuln-mosaic-run-policy-3")

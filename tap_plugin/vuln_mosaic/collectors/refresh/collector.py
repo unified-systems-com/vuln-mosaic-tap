@@ -365,14 +365,6 @@ class VulnMosaicRefreshCollector(CollectorBase):
             ctx.report.set_summary(f"Settings invalid; no source was fetched: {exc}"[:400])
             ctx.report.error(_SITE_SETTINGS, "SETTINGS_INVALID", str(exc))
             raise VulnMosaicRefreshError(ctx.report.summary) from None
-        try:
-            # What this run does, for the callers outside it: lookups, panels and the management command read this
-            # file, never the grid (req-vuln-mosaic-run-policy-3). Written before any source runs, whole or not at all.
-            files.publish_run_policy(resolve_home(), policy_text(self.config.settings["sources"], configuration, utcnow().isoformat()))
-        except (OSError, files.StagingError, PluginDataDirectoryError) as exc:
-            ctx.report.set_summary(f"The run policy could not be written to the plugin data directory; no source was fetched: {exc}"[:400])
-            ctx.report.error(_SITE_POLICY, "RUN_POLICY_UNWRITTEN", str(exc))
-            raise VulnMosaicRefreshError(ctx.report.summary) from None
         csaf_refused = settings_problem(self.config.settings["cvss_source_precedence"], settings)
         if csaf_refused is not None:
             # Before any source or grid work, as -14: a ranked publisher with no feed to read is refused, never skipped.
@@ -407,7 +399,16 @@ class VulnMosaicRefreshCollector(CollectorBase):
             report = run_refresh(
                 settings=settings, grid_reader=read_grid_ids, grid_writer=writer, progress=progress,
                 csaf_max_concurrent_requests=concurrency,
+                # What this run does, for the callers outside it: lookups, panels and the management command read
+                # this file, never the grid (req-vuln-mosaic-run-policy-3). The refresh writes it once it holds the
+                # writer lock, so a run refused above or locked out leaves the last run's policy as it was.
+                policy=policy_text(self.config.settings["sources"], configuration, utcnow().isoformat()),
             )
+        except files.RunPolicyUnwritten as exc:
+            ctx.report.set_summary(f"The run policy could not be written to the plugin data directory; no source was fetched: {exc}"[:400])
+            ctx.report.error(_SITE_POLICY, "RUN_POLICY_UNWRITTEN", str(exc))
+            progress.finish_remaining("run_policy_unwritten")
+            raise VulnMosaicRefreshError(ctx.report.summary) from None
         except LockBusy:
             summary = "Another refresh holds the writer lock; this run did nothing."
             ctx.report.set_summary(summary)
