@@ -45,7 +45,12 @@ LISTING = "https://git.launchpad.net/ubuntu-cve-tracker/tree/"
 #: The most one listing page may be: 256 MB (George, Q475a, 2026-12-31), the size ``gitops`` allows a git output.
 #: A page past it counts as unread: the run says so and asks file by file, so nothing is withdrawn or lost.
 MAX_LISTING_BYTES = 256 * 1024 * 1024
-_LISTED = re.compile(rb"href='/ubuntu-cve-tracker/tree/([a-z]+)/(CVE-[0-9]{4}-[0-9]{4,})'")
+#: One entry of a listing: its mode cell, then its link, whose class says file or directory and whose target is under
+#: the tracker's tree. ``_ROW`` counts the entries the page holds, ``_ENTRY`` the ones this parser can read.
+_ROW = re.compile(rb"<td class='ls-mode'>")
+_ENTRY = re.compile(rb"<td class='ls-mode'>[^<]*</td><td><a class='ls-(?:blob|dir)[^']*' href='/ubuntu-cve-tracker/tree/([a-z]+)/([^'/]+)'>")
+_CVE_FILE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}(?![\s\S])")
+_PAGER = re.compile(rb"class=['\"]pager['\"]")
 _TABLE, _FOOTER, _END = b"<table summary='tree listing'", b"<div class='footer'>", b"</html>"
 PUBLISHED, ABSENT = "published", "absent"
 REFUSED = frozenset({403, 429})
@@ -74,11 +79,20 @@ def checked_key(cve_id: str) -> str:
 
 def listed(body: bytes, directory: str) -> set[str] | None:
     """The CVE files a directory's listing page names, or None when the page was not read whole. Whole means the
-    listing table began and the page ran to its footer and its closing tag: a page cut short is not a list of
-    everything, and must never read as one."""
-    if _TABLE not in body or _FOOTER not in body or not body.rstrip().endswith(_END):
+    listing table began and the page ran to its footer and its closing tag, AND every entry on it was read: a page
+    cut short is not a list of everything, and neither is a page whose rows this parser does not understand. Either
+    must never read as "the tracker has none of these files" (vuln-mosaic-tap#149).
+
+    So a page is unread when it holds no entry at all (git keeps no empty directory, so that is never a true
+    answer), when any entry is not a file or directory link of this directory in the shape read here (the page
+    changed, or is another directory's), or when it carries a pager (it is one page of several)."""
+    if _TABLE not in body or _FOOTER not in body or not body.rstrip().endswith(_END) or _PAGER.search(body):
         return None
-    return {name.decode() for where, name in _LISTED.findall(body) if where.decode() == directory}
+    entries = _ENTRY.findall(body)
+    if not entries or len(entries) != len(_ROW.findall(body)) or any(where.decode() != directory for where, _ in entries):
+        return None
+    names = (name.decode("utf-8", "replace") for _, name in entries)
+    return {name for name in names if _CVE_FILE.match(name)}
 
 
 def read_listings(ctx: RunContext, fetcher: object) -> dict[str, str] | None:
