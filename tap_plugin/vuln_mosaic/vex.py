@@ -74,6 +74,10 @@ class Plan:
     #: ``(code, why)`` for each read of the current claims that stopped advancing before its end: the claims after
     #: it were not read, so they are not withdrawn this run, and the grid write names it (vuln-mosaic-tap#129).
     stalled: list[tuple[str, str]] = field(default_factory=list)
+    #: This producer's current statements and ratings of the source as the grid held them when the plan was made,
+    #: by source_key: what ``vex_delta`` compares the plan with, so an unchanged claim is not sent again (VM-22).
+    held_statements: dict[str, Mapping[str, Any]] = field(default_factory=dict)
+    held_ratings: dict[str, Mapping[str, Any]] = field(default_factory=dict)
 
 
 def _node(
