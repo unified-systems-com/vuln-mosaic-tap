@@ -53,6 +53,7 @@ _SITE_CSAF_SOURCE_UNRESOLVED = "8e52"
 _SITE_TRACKER_UNPLANNED = "2f61"
 _SITE_TRACKER_SKIPPED_UNWRITABLE = "8a3b"
 _SITE_READ_STOPPED = "b888"
+_SITE_HELD_RATINGS_STOPPED = "4c65"
 
 
 def _problem(
@@ -98,11 +99,12 @@ def iter_nodes(settings: Settings, execute: Execute, out: EnrichResult, progress
                     break
                 after = last
             else:
-                # The read's own bound was reached with nodes still unread: said, never silent (req-vuln-mosaic-enrich-22).
+                # The read's own bound was reached, so whether nodes remain is not known (the next page was never asked
+                # for): said, never silent, and never claimed as certain (req-vuln-mosaic-enrich-22).
                 _problem(
                     out, progress, _SITE_READ_STOPPED, "GRID_WRITE_READ_STOPPED",
                     f"grid write: stopped reading after {scanned} nodes (the read's bound is {MAX_ROWS}); "
-                    f"any {entity_type} node after {after!r}, and any later type, was not read this run",
+                    f"{entity_type} nodes after {after!r}, and any later type, may not have been read this run",
                 )
                 break
         except Exception as exc:
@@ -191,9 +193,16 @@ def _rating_query(limit: int) -> str:
     )
 
 
-def held_cna_ratings(execute: Execute) -> dict[str, dict[str, Any]]:
+class HeldRatings(dict[str, dict[str, Any]]):
+    """The held ratings by source_key; ``stopped_after`` is the last key read when the read ended at its own bound,
+    so later ratings may not have been read, else None."""
+
+    stopped_after: str | None = None
+
+
+def held_cna_ratings(execute: Execute) -> HeldRatings:
     """This plugin's current CNA ratings on the grid, by source_key. Raises when the grid cannot be read."""
-    held: dict[str, dict[str, Any]] = {}
+    held = HeldRatings()
     after = ""
     while len(held) < MAX_ROWS:
         rows = execute(_rating_query(PAGE), {"source": rating_nodes.SOURCE, "state": rating_nodes.CURRENT, "after": after}).get("rows") or []
@@ -205,6 +214,8 @@ def held_cna_ratings(execute: Execute) -> dict[str, dict[str, Any]]:
         if len(rows) < PAGE or not isinstance(last, str) or last <= after:
             break
         after = last
+    else:
+        held.stopped_after = after  # the bound was reached; the next page was never asked for
     return held
 
 
@@ -340,7 +351,16 @@ def enrich_grid(
         _write(chunk, batch, out, progress)
     if read:
         try:
-            _withdraw(held_cna_ratings(execute), read, emitted, out, progress)
+            held = held_cna_ratings(execute)
+            if getattr(held, "stopped_after", None) is not None:
+                # Said, never silent, and never claimed as certain (req-vuln-mosaic-enrich-22): a rating not read is
+                # not withdrawn this run, which is the safe side.
+                _problem(
+                    out, progress, _SITE_HELD_RATINGS_STOPPED, "RATINGS_READ_STOPPED",
+                    f"ratings: stopped reading the held ratings after {len(held)} (the read's bound is {MAX_ROWS}); "
+                    f"ratings after {held.stopped_after!r} may not have been read, and none of those is withdrawn this run",
+                )
+            _withdraw(held, read, emitted, out, progress)
         except Exception as exc:  # unread means unknown: nothing is withdrawn on a guess
             _problem(
                 out, progress, _SITE_HELD_RATINGS_UNREAD, "RATINGS_WITHDRAWAL_SKIPPED",

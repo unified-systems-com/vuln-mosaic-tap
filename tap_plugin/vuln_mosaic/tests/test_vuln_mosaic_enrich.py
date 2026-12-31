@@ -400,6 +400,9 @@ def test_the_read_bound_is_warned_not_silent(home, monkeypatch) -> None:
     out = run_write(Grid([_row(n) for n in range(1, 9)]), home)
     assert out.patched == 4
     assert any("stopped reading after 4 nodes" in problem for problem in out.problems), out.problems
+    # A grid of exactly the bound is warned too, as a maybe: the read cannot ask for the page that would prove it.
+    exact = run_write(Grid([_row(n) for n in range(1, 5)]), home)
+    assert exact.patched == 4 and any("may not have been read" in problem for problem in exact.problems)
     # A grid that ends exactly at a page boundary below the bound is read to its end and says nothing.
     monkeypatch.setattr(gridwrite, "MAX_ROWS", 100)
     assert not any("stopped reading" in problem for problem in run_write(Grid([_row(n) for n in range(1, 5)]), home).problems)

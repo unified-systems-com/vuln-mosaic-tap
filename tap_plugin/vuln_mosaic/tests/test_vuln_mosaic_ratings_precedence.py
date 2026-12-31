@@ -285,6 +285,18 @@ class TestWithdrawal:
         out = _write(Grid([_node(CVE), _node(other)], held=held), _facts_with({CVE: (FOUND, ())}))  # other: never read
         assert out.grift_nodes == []
 
+    @pytest.mark.spec("req-vuln-mosaic-enrich-22")
+    def test_the_held_ratings_read_bound_is_warned_not_silent(self, monkeypatch) -> None:
+        keys = [f"cna:{ORG}:{CVE}#{POLICY}", f"cna:{ORG}:{CVE}#other"]
+        monkeypatch.setattr(gridwrite, "PAGE", 1)
+        monkeypatch.setattr(gridwrite, "MAX_ROWS", 2)  # exactly the ratings held: whether more exist is not known
+        out = _write(Grid([_node(CVE)], held=[_held(k) for k in keys]), _facts_with({CVE: (FOUND, ())}))
+        assert out.ratings_withdrawn == 2, "the ratings that were read are still withdrawn"
+        assert any("ratings after" in p and "may not have been read" in p for p in out.problems), out.problems
+        monkeypatch.setattr(gridwrite, "MAX_ROWS", 100)
+        quiet = _write(Grid([_node(CVE)], held=[_held(k) for k in keys]), _facts_with({CVE: (FOUND, ())}))
+        assert quiet.ratings_withdrawn == 2 and not any("may not have been read" in p for p in quiet.problems)
+
     def test_an_unreadable_held_list_withdraws_nothing(self) -> None:
         grid = Grid([_node(CVE)])
 
