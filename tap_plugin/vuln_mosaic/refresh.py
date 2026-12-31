@@ -153,8 +153,11 @@ def _scope_message(outcome: SourceOutcome, status: str) -> str:
     if status == FAILED:
         return outcome.error or ""
     if outcome.incomplete:
-        ids = ", ".join(outcome.items_failed)
-        return f"{len(outcome.items_failed)} request(s) failed, the rest completed: {ids}"
+        # One request asks for many CVEs (vuln-mosaic-tap#116), so the count is of CVEs, not requests. The message
+        # names at most twenty, as the grid read does for refused values; the SOURCE_INCOMPLETE warning carries all.
+        failed = outcome.items_failed
+        more = f", and {len(failed) - 20} more" if len(failed) > 20 else ""
+        return f"{len(failed)} CVE(s) not fetched, their request failed; the rest completed: {', '.join(failed[:20])}{more}"
     return ""
 
 

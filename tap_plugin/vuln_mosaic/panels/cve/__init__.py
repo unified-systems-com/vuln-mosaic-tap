@@ -25,9 +25,9 @@ from urllib.parse import urlsplit
 import jsonschema
 
 from tap_plugin.vuln_mosaic.ids import CVE_ID_RE
-from tap_plugin.vuln_mosaic.lookup import get_cve, get_epss, get_kev
+from tap_plugin.vuln_mosaic.lookup import get_cve, get_epss, get_kev, get_nvd
 from tap_plugin.vuln_mosaic.panels.cve.cvss_text import AFFECTED_NOTE, explain_vector
-from tap_plugin.vuln_mosaic.records import extract_record
+from tap_plugin.vuln_mosaic.records import extract_record, nvd_cwes, nvd_primary_cvss
 
 if TYPE_CHECKING:
     from django.http import HttpRequest
@@ -37,6 +37,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_VULN_VAR = "vuln_id"
+# NVD's terms ask an application that uses its API to display this notice prominently (nvd.nist.gov/developers/
+# start-here, read 2026-12-30). It is shown wherever this panel shows data read from the NVD API
+# (req-vuln-mosaic-nvd-13). The wording is NVD's: do not edit it.
+NVD_NOTICE = "This product uses data from the NVD API but is not endorsed or certified by the NVD."
 # Render order is fixed; the ``sections`` config chooses which of these appear. Absent means all of them.
 SECTIONS = ("header", "cards", "cvss", "cvss_breakdown", "affected", "references", "freshness")
 DEFAULT_SECTIONS = ("header", "cards", "cvss", "affected", "references", "freshness")
@@ -308,4 +312,21 @@ class VulnMosaicCvePanelType:
         except Exception:
             logger.exception("[32bc] vuln_mosaic get_epss failed for %s", cve_id)
             out["epss"] = None
+        try:
+            # A pure read of the held NVD store; nothing is queued. The card, and NVD's notice with it, appears
+            # only when an NVD object is held for this CVE, which needs the nvd source to have been enabled.
+            nvd = get_nvd(cve_id)
+            if nvd.state == "found" and nvd.record is not None:
+                metric = nvd_primary_cvss(nvd.record)
+                out["nvd"] = {
+                    "cwes": nvd_cwes(nvd.record),
+                    "score": metric.base_score if metric else None,
+                    "severity": metric.severity if metric else None,
+                    "version": metric.version if metric else None,
+                    "status": str((nvd.record.get("cve") or {}).get("vulnStatus") or "")[:64],
+                    "notice": NVD_NOTICE,
+                }
+                out["datasets"].append(dataset_row("NVD", nvd.dataset))
+        except Exception:
+            logger.exception("[9e57] vuln_mosaic get_nvd failed for %s", cve_id)
         return out

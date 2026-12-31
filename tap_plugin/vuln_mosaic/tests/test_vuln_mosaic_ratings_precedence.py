@@ -109,9 +109,14 @@ class TestPrecedence:
     def test_nvd_is_not_read_when_an_earlier_source_answers(self, home, monkeypatch) -> None:
         from tap_plugin.vuln_mosaic import enrich
 
-        _seed(home, "cvelist", "PUBLISHED", _record([_cvss(3.1, CNA_VECTOR)]))
+        # The record states a CWE, so NVD is not read for one either (req-vuln-mosaic-nvd-12 reads it only when the
+        # record states none); with the CNA answering the score, nothing is left to read NVD for.
+        record = _record([_cvss(3.1, CNA_VECTOR)])
+        record["containers"]["cna"]["problemTypes"] = [{"descriptions": [{"lang": "en", "description": "CWE-79", "cweId": "CWE-79", "type": "CWE"}]}]
+        _seed(home, "cvelist", "PUBLISHED", record)
         monkeypatch.setattr(enrich, "get_nvd", lambda *a, **k: pytest.fail("NVD read"))
-        assert facts_for(CVE, home, precedence=("CNA", "NVD")).values["cvss_source"] == "CNA"
+        values = facts_for(CVE, home, precedence=("CNA", "NVD")).values
+        assert values["cvss_source"] == "CNA" and values["cwes"] == ["CWE-79"]
 
     def test_a_rejected_record_adds_no_score_from_anywhere(self, home) -> None:
         _seed(home, "cvelist", "REJECTED", _record([_cvss(3.1, CNA_VECTOR)], state="REJECTED"))

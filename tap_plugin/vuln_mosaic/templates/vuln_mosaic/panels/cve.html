@@ -82,6 +82,18 @@
                 </dl>
             </section>
 
+            {% if nvd %}
+            <section class="vmcve-card vmcve-card--muted">
+                <h4>NVD analysis</h4>
+                <dl class="vmcve-kv">
+                    <div><dt>Status</dt><dd>{{ nvd.status|default:"—" }}</dd></div>
+                    <div><dt>CVSS</dt><dd>{% if nvd.score is not None %}{{ nvd.score }} {{ nvd.severity|default:"" }} · v{{ nvd.version }}{% else %}not scored{% endif %}</dd></div>
+                    <div><dt>CWE</dt><dd>{% if nvd.cwes %}{{ nvd.cwes|join:", " }}{% else %}none assigned{% endif %}</dd></div>
+                </dl>
+                <p class="vmcve-card__src vmcve-nvd-notice">{{ nvd.notice }}</p>
+            </section>
+            {% endif %}
+
             {% if ssvc %}
             <section class="vmcve-card vmcve-card--muted">
                 <h4>SSVC</h4>

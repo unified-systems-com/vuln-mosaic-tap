@@ -35,8 +35,15 @@ def item(cve_id: str, status: str = "Analyzed") -> dict:
     return {"cve": {"id": cve_id, "vulnStatus": status, "lastModified": "2026-10-01T00:00:00.000"}}
 
 
-def by_id_url(cve_id: str) -> str:
-    return f"{nvd.BASE}?{urlencode({'cveId': cve_id})}"
+def by_id_url(*cve_ids: str) -> str:
+    return f"{nvd.BASE}?{urlencode({'cveIds': ','.join(cve_ids)}, safe=',')}"
+
+
+@pytest.fixture(autouse=True)
+def one_id_per_request(monkeypatch) -> None:
+    """These tests are about what one request failing does, so each asks for one CVE per request. What a request
+    of many ids does is ``test_vuln_mosaic_nvd_batch.py``."""
+    monkeypatch.setattr(nvd, "IDS_PER_REQUEST", 1)
 
 
 class Timeout(TimeoutError):
@@ -63,9 +70,9 @@ class NvdOpener:
         if how == "open":
             raise Timeout("timed out")
         query = parse_qs(urlsplit(url).query)
-        if "cveId" in query:
-            found = self.records.get(query["cveId"][0])
-            body = {"vulnerabilities": [found] if found else [], "totalResults": int(bool(found)), "resultsPerPage": 1}
+        if "cveIds" in query:
+            found = [self.records[c] for c in query["cveIds"][0].split(",") if c in self.records]
+            body = {"vulnerabilities": found, "totalResults": len(found), "resultsPerPage": len(found)}
         else:
             body = {"vulnerabilities": self.changed, "totalResults": len(self.changed), "resultsPerPage": 2000}
         if how == "body":
@@ -126,7 +133,7 @@ def test_the_changes_pass_runs_even_when_a_cve_failed(home, clock) -> None:  # n
 def test_a_cve_the_changes_pass_stored_is_not_asked_for_by_id(home, clock) -> None:  # nvd-5 (review round 1)
     hold(home, HELD)
     want(home, HELD, FIRST)
-    opener = NvdOpener({}, changed=[item(HELD), item(FIRST)], stall=lambda url: "open" if "cveId" in url else None)
+    opener = NvdOpener({}, changed=[item(HELD), item(FIRST)], stall=lambda url: "open" if "cveIds" in url else None)
     out, held, _, _ = nvd_run(home, clock, opener)
     assert by_id_url(FIRST) not in opener.requests and held == {HELD, FIRST}
     assert out.ok and not out.incomplete and out.items_failed == []
@@ -148,7 +155,7 @@ def test_the_counts_and_ids_are_in_the_run_report(home, clock, monkeypatch) -> N
     ctx, sealed, _ = collector_run(mod, monkeypatch, home, report, settings=ONLY_NVD)
     scope = next(s for s in sealed.report["scopes"] if (s["kind"], s["key"]) == ("source", "nvd"))
     assert (scope["status"], scope["reason"]) == ("partial", "items_failed")
-    assert MIDDLE in scope["message"] and scope["message"].startswith("1 request(s) failed")
+    assert MIDDLE in scope["message"] and scope["message"].startswith("1 CVE(s) not fetched, their request failed")
     assert (sealed.conclusion, sealed.conclusion_reason) == ("partial", "scope_partial")  # never complete
     warned = [e for e in ctx.report.entries("warn") if e["message_code"] == "SOURCE_INCOMPLETE"]
     assert warned and warned[0]["message_data"]["items_failed"] == [MIDDLE]
@@ -162,7 +169,7 @@ def test_every_request_failing_reads_as_unreachable(home, clock) -> None:  # nvd
     opener = NvdOpener({}, stall=lambda url: "open")
     out, held, _, _ = nvd_run(home, clock, opener)
     assert len(opener.requests) == 3 and held == set()
-    assert not out.ok and out.error.startswith("NVD unreachable: all 3 request(s) failed")
+    assert not out.ok and out.error.startswith("NVD unreachable: all 3 request(s) failed (3 CVE(s))")
     assert out.items_failed == [FIRST, MIDDLE, LAST] and out.counts["by_id_failed"] == 3
     assert refresh_mod.source_status(out) == ("failed", "source_failed")
 
@@ -185,13 +192,13 @@ def test_a_changes_pass_that_made_no_request_proves_nothing(home, clock) -> None
     opener = NvdOpener({}, stall=lambda url: "open")
     out, _, _, _ = nvd_run(home, clock, opener)
     assert opener.requests == [by_id_url(FIRST)]
-    assert not out.ok and out.error.startswith("NVD unreachable: all 1 request(s) failed")
+    assert not out.ok and out.error.startswith("NVD unreachable: all 1 request(s) failed (1 CVE(s))")
 
 
 def test_by_id_all_failing_is_not_unreachable_when_the_changes_query_answered(home, clock) -> None:  # nvd-8
     hold(home, HELD)
     want(home, HELD, FIRST)
-    opener = NvdOpener({FIRST: item(FIRST)}, changed=[item(HELD)], stall=lambda url: "open" if "cveId" in url else None)
+    opener = NvdOpener({FIRST: item(FIRST)}, changed=[item(HELD)], stall=lambda url: "open" if "cveIds" in url else None)
     out, _, _, _ = nvd_run(home, clock, opener)
     assert out.ok and out.incomplete and out.items_failed == [FIRST]
     assert refresh_mod.source_status(out) == ("partial", "items_failed")
