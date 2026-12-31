@@ -89,6 +89,7 @@ class _Listing(HTMLParser):
         self.tables = 0
         self.closed = False
         self.paged = False
+        self.nested = False  # a table inside the listing table: its rows are not read, so the page is not either
         self.rows: list[list[str] | None] = []
         self._depth = 0  # table nesting inside the listing table; 0 is outside it
         self._data_cells = 0
@@ -101,6 +102,7 @@ class _Listing(HTMLParser):
         if tag == "table":
             if self._depth:
                 self._depth += 1
+                self.nested = True
             elif given.get("summary") == "tree listing":
                 self.tables += 1
                 self._depth = 1
@@ -137,7 +139,8 @@ def listed(body: bytes, directory: str) -> set[str] | None:
     cut short is not a list of everything, and neither is a page whose rows are not all understood. Either must
     never read as "the tracker has none of these files" (vuln-mosaic-tap#149).
 
-    So a page is unread unless all of this holds: it has exactly one listing table, closed; no pager (it would be one
+    So a page is unread unless all of this holds: it has exactly one listing table, closed, with no table inside it
+    (rows in one would go unread); no pager (it would be one
     page of several); the table's first row, and only that row, is a header; every other row holds exactly one
     entry link, to a name directly under this directory; and there is at least one such row (git keeps no empty
     directory, so none is never a true answer). One row in any other shape among thousands makes the page unread."""
@@ -146,7 +149,7 @@ def listed(body: bytes, directory: str) -> set[str] | None:
     page = _Listing()
     page.feed(body.decode("utf-8", "replace"))
     page.close()
-    if page.tables != 1 or not page.closed or page.paged or len(page.rows) < 2 or page.rows[0] is not None:
+    if page.tables != 1 or not page.closed or page.paged or page.nested or len(page.rows) < 2 or page.rows[0] is not None:
         return None
     prefix = f"{_TREE}{directory}/"
     names: set[str] = set()
