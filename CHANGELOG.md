@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.16.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.9...v0.16.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* the sources' enabled, max_age_days, cvelist mode, osv ecosystems and tracker releases leave settings.json for the run configuration (version 6), and a settings.json still holding one is refused. Upgrading: when settings.json holds any moved key, the first run after upgrading is refused by design; it copies each value into the run configuration and lists them; check the list, remove those keys from settings.json, and run again. Do not remove the keys before that first run: where the file says nothing the upgrade fills in what that meant (cvelist, kev and epss on, the rest off, 3 days, mode wanted, no ecosystem, no release). The vuln_mosaic_refresh command now needs a collector run to have written its policy first. A record that states a vuln_mosaic:refresh configuration must re-state it at version 6 with the whole sources object.
+
+### Features
+
+* refresh policy moves into the run configuration (VM-25) ([ca6caaa](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ca6caaae9eac98721725fc891befd02c9179bc0f))
+
 ## [0.15.9](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.8...v0.15.9) (2026-12-31)
 
 
