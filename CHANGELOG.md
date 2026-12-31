@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.15.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.2...v0.15.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* offer HTTP/1.1 by ALPN so the Ubuntu CVE Tracker stops answering 421 ([7ca82be](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/7ca82be875b909d5d9d1a4a756f0f9a2f6bda394))
+* offer HTTP/1.1 by ALPN so the Ubuntu CVE Tracker stops answering 421 ([e67b1e2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/e67b1e2da5ade801a4f35046abc5b0d46a6a3e41))
+
+
+### Documentation
+
+* a run does remove a record upstream removed; say so plainly ([4e75b61](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/4e75b61345082196ba59b7cc46ebf8f0d485ea91))
+* held records are kept and refreshed; nothing prunes ([b559559](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/b559559f1f2993c40d9877fcc9f14fa1ff127367))
+* held records are kept and refreshed; nothing prunes ([a6d3cc2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a6d3cc283fa7760bf085072a667e2201ec95293e))
+* say what does shrink a store, and which ids each store holds ([1153401](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/1153401902506012957840f23b246da50c7384d0))
+
 ## [0.15.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.15.1...v0.15.2) (2026-12-31)
 
 
