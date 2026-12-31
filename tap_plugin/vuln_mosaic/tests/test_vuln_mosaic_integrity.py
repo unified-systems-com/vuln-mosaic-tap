@@ -208,3 +208,31 @@ def test_publish_refuses_unsafe_build_names(data_home: Path) -> None:
         with pytest.raises(ValueError):
             files.publish(data_home, "kev", "../escape", staging, DatasetFacts())
     assert not (data_home / "files" / "escape").exists() and not list((data_home / ".tap-staging").iterdir())
+
+
+def test_default_opener_offers_http11_by_alpn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """VM-21 (vuln-mosaic-tap#138): a TLS connection that offers no protocol by ALPN is answered HTTP 421 by a host
+    that serves several names behind one address (git.launchpad.net, observed 2026-12-31). The standard library's
+    own default context offers ``http/1.1``; a context this module builds must offer it too."""
+    import ssl
+
+    from tap_plugin.vuln_mosaic import fetch
+
+    offered: list[list[str]] = []
+
+    class Recording(ssl.SSLContext):
+        def set_alpn_protocols(self, protocols):  # type: ignore[no-untyped-def]
+            offered.append(list(protocols))
+            super().set_alpn_protocols(protocols)
+
+    made: list[ssl.SSLContext] = []
+
+    def create() -> ssl.SSLContext:
+        made.append(Recording(ssl.PROTOCOL_TLS_CLIENT))
+        return made[-1]
+
+    monkeypatch.setattr(fetch.ssl, "create_default_context", create)
+    fetch.default_opener(frozenset({"example.org"}))
+    assert offered == [["http/1.1"]]
+    # Verification stays as the default context has it: the fix offers a protocol and relaxes nothing.
+    assert made[0].verify_mode == ssl.CERT_REQUIRED and made[0].check_hostname is True
