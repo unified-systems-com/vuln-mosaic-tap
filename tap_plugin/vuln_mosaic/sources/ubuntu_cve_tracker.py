@@ -7,6 +7,15 @@ tracker (George, Q365a, 2026-12-28). The file is the tracker's own text at
 served from is tried first, then the others in that order. A CVE is ``absent`` only when all three answer 404;
 only then are claims made from it withdrawn. Any other failure keeps the held copy and withdraws nothing.
 
+Before the first file of a run is asked for, the tracker's own listings of the three directories are read
+(vuln-mosaic-tap#149; George, Q473 C, 2026-12-31), so a file is asked for only where a listing names it and a CVE
+in no listing costs no request. Most CVEs on a grid have no tracker file, and without the listings each costs
+three requests that answer 404. The listings are believed only when all three were read whole; with any one
+unread the run says so and asks file by file as above. A listing never withdraws a claim on its own: a CVE whose
+file is held and that no listing names is confirmed file by file before it is ``absent``. The listing pages give
+no ``ETag``, and their ``Last-Modified`` is the time the page was generated (*ran* 2026-12-31: it moves with every
+request, and ``If-Modified-Since`` answers 200), so they are read in full, once per run that has a file due.
+
 A held file is read again only once its last check is older than ``max_age_days``. Requests go one at a time with
 no pacing (George, Q366a), and a 403 or 429 stops the source for the run. A file that cannot be read whole is
 quarantined and the held copy kept. Off by default; the tracker states no rate limit and no data licence
@@ -15,6 +24,8 @@ quarantined and the held copy kept. Off by default; the tracker states no rate l
 
 from __future__ import annotations
 
+import re
+from html.parser import HTMLParser
 from collections import Counter
 
 from tap_plugin.vuln_mosaic.fetch import FetchError
@@ -29,6 +40,15 @@ SOURCE = "ubuntu_cve_tracker"
 BASE = "https://git.launchpad.net/ubuntu-cve-tracker/plain/"
 HOSTS = frozenset({"git.launchpad.net"})
 DIRECTORIES = ("active", "retired", "ignored")
+#: The tracker's web view of one directory: every file it holds, on one page (*ran* 2026-12-31: ``active`` is
+#: 16.5 MB and names 48,069 CVE files, with no paging).
+LISTING = "https://git.launchpad.net/ubuntu-cve-tracker/tree/"
+#: The most one listing page may be: 256 MB (George, Q475a, 2026-12-31), the size ``gitops`` allows a git output.
+#: A page past it counts as unread: the run says so and asks file by file, so nothing is withdrawn or lost.
+MAX_LISTING_BYTES = 256 * 1024 * 1024
+_CVE_FILE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}(?![\s\S])")
+_TABLE, _FOOTER, _END = b"<table summary='tree listing'", b"<div class='footer'>", b"</html>"
+_TREE = "/ubuntu-cve-tracker/tree/"
 PUBLISHED, ABSENT = "published", "absent"
 REFUSED = frozenset({403, 429})
 
@@ -38,6 +58,8 @@ _SITE_QUARANTINED = "f1d4"
 _SITE_ABSENT = "3c7e"
 _SITE_START = "9a20"
 _SITE_ALL_FAILED = "5e09"
+_SITE_LISTING_UNREAD = "7d3b"
+_SITE_LISTINGS_READ = "b84f"
 
 
 class Refused(Exception):
@@ -50,6 +72,125 @@ def path_key(cve_id: str) -> str:
 
 def checked_key(cve_id: str) -> str:
     return f"checked:{cve_id}"
+
+
+class _Listing(HTMLParser):
+    """One listing page, read with the standard library's parser, so quoting, case and attribute order are the
+    parser's business and not a pattern's. It keeps what ``listed`` needs to say the page was read whole:
+
+    - ``tables``: how many listing tables the page holds, and ``closed``, whether the one read was closed;
+    - ``rows``: one item per row of that table, each the links of an entry (class ``ls-blob`` or ``ls-dir``) the row
+      holds, or ``None`` for a row of header cells only;
+    - ``paged``: whether anything on the page is marked as a pager.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables = 0
+        self.closed = False
+        self.paged = False
+        self.nested = False  # a table inside the listing table: its rows are not read, so the page is not either
+        self.rows: list[list[str] | None] = []
+        self._depth = 0  # table nesting inside the listing table; 0 is outside it
+        self._data_cells = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        given = dict(attrs)
+        classes = (given.get("class") or "").split()
+        if "pager" in classes:
+            self.paged = True
+        if tag == "table":
+            if self._depth:
+                self._depth += 1
+                self.nested = True
+            elif given.get("summary") == "tree listing":
+                self.tables += 1
+                self._depth = 1
+            return
+        if self._depth != 1:
+            return
+        if tag == "tr":
+            self._end_row()
+            self.rows.append([])
+            self._data_cells = 0
+        elif tag == "td" and self.rows:
+            self._data_cells += 1
+        elif tag == "a" and self.rows and ("ls-blob" in classes or "ls-dir" in classes):
+            links = self.rows[-1]
+            if links is not None:  # the open row is always a list; only a finished header row is None
+                links.append(given.get("href") or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "table" and self._depth:
+            self._depth -= 1
+            if not self._depth:
+                self._end_row()
+                self.closed = True
+
+    def _end_row(self) -> None:
+        """A row with no data cell and no entry link is a header row."""
+        if self.rows and self.rows[-1] == [] and not self._data_cells:
+            self.rows[-1] = None
+
+
+def listed(body: bytes, directory: str) -> set[str] | None:
+    """The CVE files a directory's listing page names, or None when the page was not read whole. Whole means the
+    listing table began and the page ran to its footer and its closing tag, AND every entry on it was read: a page
+    cut short is not a list of everything, and neither is a page whose rows are not all understood. Either must
+    never read as "the tracker has none of these files" (vuln-mosaic-tap#149).
+
+    So a page is unread unless all of this holds: it has exactly one listing table, closed, with no table inside it
+    (rows in one would go unread); no pager (it would be one
+    page of several); the table's first row, and only that row, is a header; every other row holds exactly one
+    entry link, to a name directly under this directory; and there is at least one such row (git keeps no empty
+    directory, so none is never a true answer). One row in any other shape among thousands makes the page unread."""
+    if _TABLE not in body or _FOOTER not in body or not body.rstrip().endswith(_END):
+        return None
+    page = _Listing()
+    page.feed(body.decode("utf-8", "replace"))
+    page.close()
+    if page.tables != 1 or not page.closed or page.paged or page.nested or len(page.rows) < 2 or page.rows[0] is not None:
+        return None
+    prefix = f"{_TREE}{directory}/"
+    names: set[str] = set()
+    for links in page.rows[1:]:
+        if links is None or len(links) != 1 or not links[0].startswith(prefix):
+            return None
+        name = links[0][len(prefix) :]
+        if not name or "/" in name:
+            return None
+        names.add(name)
+    return {name for name in names if _CVE_FILE.match(name)}
+
+
+def read_listings(ctx: RunContext, fetcher: object) -> dict[str, str] | None:
+    """Which directory names each CVE file, from the three listings; None when any one was not read whole, and
+    the rest are then not read. Raises ``Refused`` on a 403 or 429, as a file does."""
+    where: dict[str, str] = {}
+    for directory in DIRECTORIES:
+        why, names = None, None
+        try:
+            body, _ = fetcher.get_bytes(f"{LISTING}{directory}", max_bytes=MAX_LISTING_BYTES)  # type: ignore[attr-defined]
+        except FetchError as exc:
+            if exc.status in REFUSED:
+                raise Refused(f"the Ubuntu CVE Tracker refused with HTTP {exc.status}; stopped for this run") from None
+            why = str(exc)[:300]
+        else:
+            names = listed(body, directory)
+            if names is None:
+                why = "the page did not run to its end"
+        if why is not None:
+            ctx.progress.warn(
+                _SITE_LISTING_UNREAD, "UBUNTU_TRACKER_LISTING_UNREAD",
+                f"{SOURCE}: the listing of {directory}/ was not read whole, so no listing is used and each file is asked for: {why}"[:500],
+                {"directory": directory, "reason": why},
+            )
+            return None
+        for name in names or ():
+            where.setdefault(name, directory)  # a file two listings name is asked for in the earlier directory
+    ctx.progress.info(_SITE_LISTINGS_READ, "UBUNTU_TRACKER_LISTINGS_READ", f"{SOURCE}: the listings name {len(where)} CVE file(s).", {"listed": len(where)})
+    ctx.progress.set(f"{SOURCE}.listed", len(where))
+    return where
 
 
 def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
@@ -65,13 +206,22 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
     fetcher = ctx.fetcher_factory(HOSTS)
     refused: str | None = None
     answers: Counter[str] = Counter()  # how each per-file request ended: "ok", "404", or the failing HTTP status
+    listings: dict[str, str] | None = None
+    asked = False  # the listings are read once, before the first file that is due
     for cve_id in ids:
         last = store.get_meta(checked_key(cve_id))
-        if last and store.get(cve_id) is not None and not is_stale(last, cfg.max_age_days, ctx.now()):
+        held = store.get(cve_id)
+        if last and held is not None and not is_stale(last, cfg.max_age_days, ctx.now()):
             _bump(ctx, counts, "unchanged")
             continue
         try:
-            _one(ctx, fetcher, store, cve_id, counts, outcome, answers)
+            if not asked:
+                asked, listings = True, read_listings(ctx, fetcher)
+            if listings is None or cve_id in listings or (held is not None and held.state == PUBLISHED):
+                # Unlisted but held: the listing alone withdraws nothing, the files are asked for.
+                _one(ctx, fetcher, store, cve_id, counts, outcome, answers, first=(listings or {}).get(cve_id))
+            else:
+                _absent(ctx, store, cve_id, counts, "no listing of active, retired or ignored names it")
         except Refused as exc:
             refused = str(exc)
             ctx.progress.warn(_SITE_REFUSED, "UBUNTU_TRACKER_REFUSED", refused, {"cve": cve_id})
@@ -94,7 +244,8 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
 
 
 def _say_once(ctx: RunContext, answers: Counter[str]) -> None:
-    """When every request of the run failed with one HTTP status, say so once: that is the server or the
+    """When every file request of the run failed with one HTTP status, say so once (the listing reads are not
+    file requests and are not counted: one that failed has its own warning, and the sentence names what it counts): that is the server or the
     connection, not the CVEs (vuln-mosaic-tap#150, after #138, where every file answered 421). The per-file
     warnings stay, nothing stops early, and one failed request alone is already said by its own warning."""
     made = sum(answers.values())
@@ -105,15 +256,24 @@ def _say_once(ctx: RunContext, answers: Counter[str]) -> None:
         return
     ctx.progress.warn(
         _SITE_ALL_FAILED, "UBUNTU_TRACKER_ALL_REQUESTS_FAILED",
-        f"{SOURCE}: all {made} requests failed with HTTP {status}; this points at the server or the connection, not at the CVEs",
+        f"{SOURCE}: all {made} file requests failed with HTTP {status}; this points at the server or the connection, not at the CVEs",
         {"requests": made, "status": int(status)},
     )
 
 
 def _one(
-    ctx: RunContext, fetcher: object, store: RecordStore, cve_id: str, counts: dict[str, int], outcome: SourceOutcome, answers: Counter[str]
+    ctx: RunContext,
+    fetcher: object,
+    store: RecordStore,
+    cve_id: str,
+    counts: dict[str, int],
+    outcome: SourceOutcome,
+    answers: Counter[str],
+    first: str | None = None,
 ) -> None:
-    held_dir = store.get_meta(path_key(cve_id))
+    """Ask for one CVE's file: where a listing names it (``first``) or where it was last served, then the other
+    directories, since a file can move between a listing and its request."""
+    held_dir = first or store.get_meta(path_key(cve_id))
     order = ([held_dir] if held_dir in DIRECTORIES else []) + [d for d in DIRECTORIES if d != held_dir]
     for directory in order:
         try:
@@ -153,12 +313,16 @@ def _one(
         _bump(ctx, counts, "published")
         return
     # Every directory answered 404: the tracker holds no file for this CVE.
+    _absent(ctx, store, cve_id, counts, "no tracker file in active, retired or ignored")
+
+
+def _absent(ctx: RunContext, store: RecordStore, cve_id: str, counts: dict[str, int], why: str) -> None:
     with store.transaction():
         store.put(cve_id, ABSENT, None, b"")
         store.set_meta(path_key(cve_id), "")
         store.set_meta(checked_key(cve_id), to_iso(ctx.now()))
     _bump(ctx, counts, "absent")
-    ctx.progress.info(_SITE_ABSENT, "UBUNTU_TRACKER_ABSENT", f"{SOURCE}: {cve_id}: no tracker file in active, retired or ignored", {"cve": cve_id})
+    ctx.progress.info(_SITE_ABSENT, "UBUNTU_TRACKER_ABSENT", f"{SOURCE}: {cve_id}: {why}", {"cve": cve_id})
 
 
 def _bump(ctx: RunContext, counts: dict[str, int], key: str) -> None:
