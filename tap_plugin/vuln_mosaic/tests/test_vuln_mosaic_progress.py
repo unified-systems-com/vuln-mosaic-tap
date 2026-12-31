@@ -228,13 +228,13 @@ class TestWarnings:
                     raise urllib.error.HTTPError(request.full_url, 429, "slow", {}, None)  # type: ignore[arg-type]
                 return super().open(request, timeout)
 
-        entry = _warned(self._nvd(home, clock, Flaky({url: (json.dumps({"vulnerabilities": [NVD_ITEM]}).encode(), {})})), caplog, "NVD_REQUEST_RETRIED")
+        entry = _warned(self._nvd(home, clock, Flaky({url: (json.dumps({"vulnerabilities": [NVD_ITEM], "totalResults": 1}).encode(), {})})), caplog, "NVD_REQUEST_RETRIED")
         assert entry["message_data"] == {"status": 429, "wait_s": 30.0}
 
     def test_nvd_quarantined(self, home, clock, caplog) -> None:
         url = f"{nvd.BASE}?{urlencode({'cveIds': 'CVE-2021-44228'})}"
         wrong = {"cve": {"id": "CVE-2021-99999", "vulnStatus": "Analyzed"}}
-        entry = _warned(self._nvd(home, clock, FakeOpener({url: (json.dumps({"vulnerabilities": [wrong]}).encode(), {})})), caplog, "NVD_RECORD_QUARANTINED")
+        entry = _warned(self._nvd(home, clock, FakeOpener({url: (json.dumps({"vulnerabilities": [wrong], "totalResults": 1}).encode(), {})})), caplog, "NVD_RECORD_QUARANTINED")
         # Quarantined under the id the object claims: one request asks for many ids, so "the id requested" is a set.
         assert entry["message_data"]["cve"] == "CVE-2021-99999" and "not among the ids requested" in entry["message_data"]["reason"]
 

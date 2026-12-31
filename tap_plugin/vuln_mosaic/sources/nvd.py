@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
 from tap_plugin.vuln_mosaic.fetch import FetchError, TransportError
-from tap_plugin.vuln_mosaic.ids import validate_cve_id
+from tap_plugin.vuln_mosaic.ids import CVE_ID_RE, validate_cve_id
 from tap_plugin.vuln_mosaic.integrity import IntegrityError, check_nvd_object
 from tap_plugin.vuln_mosaic.outcome import RunContext, SourceOutcome
 from tap_plugin.vuln_mosaic.staleness import is_stale, parse_time, to_iso
@@ -101,10 +101,13 @@ def _store(
                     raise IntegrityError(f"NVD id {cve_id!r} is not among the ids requested")
                 checked = check_nvd_object(raw, str(cve_id))
             except IntegrityError as exc:
-                # Quarantined under the id the object claims; a by-id answer that names no id at all is filed under
-                # the first id of its request, so it is never lost.
-                key = cve_id if isinstance(cve_id, str) and cve_id else (min(requested) if requested else str(cve_id))
-                store.quarantine(key, str(exc))
+                # The key is never free text from the answer: the id the object claims when that is a well-formed CVE
+                # id, else (a by-id answer naming none, or something that is not an id) the first id of its request.
+                if isinstance(cve_id, str) and CVE_ID_RE.fullmatch(cve_id):
+                    key = cve_id
+                else:
+                    key = min(requested) if requested else "unidentified"
+                store.quarantine(key, str(exc))  # the reason is stored whole; only the warning line is cut
                 bad += 1
                 ctx.progress.warn(
                     _SITE_QUARANTINED, "NVD_RECORD_QUARANTINED",
@@ -194,10 +197,14 @@ def refresh(ctx: RunContext, store: RecordStore, sleep: Callable[[float], None] 
         if not isinstance(items, list):
             raise IntegrityError("NVD answered a by-id request without a list of vulnerabilities")
         total = data.get("totalResults")
-        if isinstance(total, int) and not isinstance(total, bool) and total > len(items):
-            # A by-id answer holds at most IDS_PER_REQUEST objects, far under one page. One that says more exist
-            # than it carries is not the answer asked for; an id it left out must not read as absent upstream.
-            raise FetchError(f"NVD answered {len(items)} of {total} objects for a by-id request; a by-id answer is never paged")
+        if not isinstance(total, int) or isinstance(total, bool) or total != len(items):
+            # A by-id answer holds at most IDS_PER_REQUEST objects, far under one page, so it carries every object
+            # it counts. One whose count is missing, is not a number, or differs from what it carries is not a whole
+            # answer: an id it left out must not read as absent upstream, so the source ends here (fail closed).
+            raise IntegrityError(
+                f"NVD answered a by-id request with {len(items)} object(s) and totalResults {total!r}; "
+                "a by-id answer is never paged, so the two must match"
+            )
         s, b = _store(ctx, store, items, None, requested=frozenset(batch))
         returned = {(i.get("cve") or {}).get("id") for i in items if isinstance(i, dict)}
         absent = len(set(batch) - returned)

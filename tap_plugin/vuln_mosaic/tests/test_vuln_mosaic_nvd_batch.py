@@ -30,12 +30,6 @@ def home(data_home):
     return data_home
 
 
-@pytest.fixture(autouse=True)
-def the_documented_batch(monkeypatch) -> None:
-    """The failure tests' module sets one id per request for itself; these run at the real value."""
-    monkeypatch.setattr(nvd, "IDS_PER_REQUEST", 100)
-
-
 # --- batching ----------------------------------------------------------------------------------
 
 
@@ -74,21 +68,46 @@ def test_an_object_not_asked_for_is_quarantined_and_the_asked_ones_kept(home, cl
     assert out.counts["absent_upstream"] == 1 and cursor is None, "the id it stood in for is not held, and nothing advances"
     with RecordStore.open_writer(home, "nvd") as store:
         assert store.get(foreign) is None
+        assert [key for key, _ in store.quarantined()] == [foreign], "a well-formed CVE id it claims is the key"
+
+
+_ABSENT = object()
 
 
 @pytest.mark.spec("req-vuln-mosaic-nvd-11")
-def test_a_by_id_answer_that_says_more_exist_than_it_carries_ends_the_source(home, clock) -> None:
+@pytest.mark.parametrize("total", [3, 0, "1", None, True, 1.0, _ABSENT])
+def test_a_by_id_answer_whose_count_does_not_match_what_it_carries_ends_the_source(home, clock, total) -> None:
+    """Three ids asked, one object returned: only a totalResults of exactly 1 would make that a whole answer."""
     want(home, *MANY[:3])
 
     class Short(NvdOpener):
         def open(self, request, timeout):  # type: ignore[no-untyped-def]
             response = super().open(request, timeout)
             body = json.loads(response.read())
-            body["vulnerabilities"], body["totalResults"] = body["vulnerabilities"][:1], 3
+            body["vulnerabilities"] = body["vulnerabilities"][:1]
+            if total is _ABSENT:
+                del body["totalResults"]
+            else:
+                body["totalResults"] = total
             return type(response)(json.dumps(body).encode(), {}, request.full_url)
 
-    with pytest.raises(nvd.FetchError, match="never paged"):
+    with pytest.raises(nvd.IntegrityError, match="never paged"):
         nvd_run(home, clock, Short({c: item(c) for c in MANY[:3]}))
+    with RecordStore.open_writer(home, "nvd") as store:
+        assert store.held_ids() == set() and store.get_meta("last_mod_end") is None, "nothing stored, nothing advanced"
+
+
+@pytest.mark.spec("req-vuln-mosaic-nvd-11")
+@pytest.mark.parametrize("claimed", ["../../etc/passwd", "x" * 5000, "", None, 7])
+def test_the_quarantine_key_is_never_free_text_from_the_answer(home, clock, claimed) -> None:
+    want(home, *MANY[:2])
+    bad = {"cve": {"id": claimed, "vulnStatus": "Analyzed", "lastModified": "2026-10-01T00:00:00.000"}}
+    out, held, _, _ = nvd_run(home, clock, NvdOpener({MANY[0]: item(MANY[0]), MANY[1]: bad}))
+    assert held == {MANY[0]} and not out.ok and out.counts["quarantined"] == 1
+    with RecordStore.open_writer(home, "nvd") as store:
+        (key, reason), = store.quarantined()
+    assert key == MANY[0], "filed under the first id of its request"
+    assert not isinstance(claimed, str) or claimed in reason or repr(claimed) in reason, "the reason is stored whole, uncut"
 
 
 @pytest.mark.spec("req-vuln-mosaic-nvd-11")
