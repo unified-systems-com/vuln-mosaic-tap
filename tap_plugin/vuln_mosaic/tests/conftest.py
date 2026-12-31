@@ -26,7 +26,7 @@ from tap_plugin.vuln_mosaic.fetch import Fetcher
 from tap_plugin.vuln_mosaic.gitops import Git
 from tap_plugin.vuln_mosaic.ids import record_path
 from tap_plugin.vuln_mosaic.outcome import RunContext
-from tap_plugin.vuln_mosaic.settings import GridSettings, Settings, parse_settings
+from tap_plugin.vuln_mosaic.settings import SOURCES, TRACKERS, GridSettings, Settings, RUN_POLICY_FILE, combine, parse_file, parse_policy, policy_text
 
 CORPUS = Path(__file__).parent / "corpus"
 PUBLISHED_SSVC = "CVE-2022-0001"  # CISA-ADP container with SSVC
@@ -38,8 +38,51 @@ LOG4SHELL = "CVE-2021-44228"
 VULNERABILITY_TYPE = "compliance_core__compliance_vulnerability"
 
 
+#: The sources these tests run with where a test names none: this helper's choice, not a default of the plugin.
+TEST_ENABLED = ("cvelist", "kev", "epss")
+TEST_RUN_CONFIGURATION = "00000000-0000-4000-8000-00000000c0f6"
+
+
+def sources_config(sources: Mapping[str, object] | None = None) -> dict[str, dict[str, object]]:
+    """The run configuration's ``sources`` object, every key stated, from the few a test names. ``feeds`` is the
+    settings file's and is not part of it."""
+    out: dict[str, dict[str, object]] = {}
+    for name in SOURCES:
+        said = dict((sources or {}).get(name) or {})  # type: ignore[call-overload]
+        said.pop("feeds", None)
+        entry: dict[str, object] = {"enabled": name in TEST_ENABLED, "max_age_days": 3}
+        if name == "cvelist":
+            entry["mode"] = "wanted"
+        if name == "osv":
+            entry["ecosystems"] = []
+        if name in TRACKERS:
+            entry["releases"] = []
+        entry.update(said)
+        out[name] = entry
+    unknown = set(sources or {}) - set(SOURCES)
+    if unknown:
+        out.update({name: dict((sources or {})[name]) for name in unknown})  # type: ignore[call-overload]
+    return out
+
+
+def file_part(data: Mapping[str, object] | None = None) -> dict[str, object]:
+    """What of a test's settings belongs in settings.json: the feeds, the mirrors and ``immediate_fetch``."""
+    rest = {key: value for key, value in (data or {}).items() if key not in ("sources", "grid")}
+    feeds = (((data or {}).get("sources") or {}).get("csaf_vex") or {}).get("feeds")  # type: ignore[union-attr]
+    if feeds is not None:
+        rest["sources"] = {"csaf_vex": {"feeds": feeds}}
+    return rest
+
+
+def write_run_policy(home: Path, sources: Mapping[str, object] | None = None) -> None:
+    """Leave the policy file a collector run would have written, for a test of a caller outside a run."""
+    home.mkdir(parents=True, exist_ok=True)
+    (home / RUN_POLICY_FILE).write_text(policy_text(sources_config(sources), TEST_RUN_CONFIGURATION, "2026-01-01T00:00:00+00:00"))
+
+
 def run_settings(data: Mapping[str, object] | None = None) -> Settings:
-    """Settings as a collector run holds them: the settings file's, plus the run configuration's grid choices.
+    """Settings as a collector run holds them: the settings file's locations, the run configuration's sources
+    (``sources_config`` fills what a test leaves out), plus the run configuration's grid choices.
 
     The settings file refuses a ``grid`` key (req-vuln-mosaic-enrich-23), so a test's ``grid`` key here stands for the
     run configuration: ``enabled``, ``vulnerability_types`` and ``enrich.enabled``. A test that leaves ``enabled`` out
@@ -57,7 +100,12 @@ def run_settings(data: Mapping[str, object] | None = None) -> Settings:
         vulnerability_types=tuple(types),
         enrich=bool(enrich.get("enabled", grid.get("enabled", True))),
     )
-    return replace(parse_settings(rest), grid=chosen)
+    try:
+        file = parse_file(file_part(rest))
+        policy = parse_policy(sources_config(rest.get("sources")))  # type: ignore[arg-type]
+    except AttributeError as exc:  # a test's deliberately malformed value: the schema names it
+        raise AssertionError(f"malformed test settings: {exc}") from None
+    return replace(combine(file, policy, TEST_RUN_CONFIGURATION), grid=chosen)
 
 
 def grid_config(grid: Mapping[str, object] | None = None) -> dict[str, object]:
@@ -72,7 +120,8 @@ def grid_config(grid: Mapping[str, object] | None = None) -> dict[str, object]:
 
 
 #: The grid read and write both on, for compliance_core's vulnerability type: what most configuration tests state.
-GRID_ON = grid_config()
+#: A whole run configuration's grid and sources fields, as most tests want them.
+GRID_ON = {**grid_config(), "sources": sources_config()}
 
 
 @pytest.fixture(autouse=True)

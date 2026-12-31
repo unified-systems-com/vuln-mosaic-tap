@@ -14,11 +14,11 @@ import pytest
 
 from tap_plugin.vuln_mosaic import files
 from tap_plugin.vuln_mosaic.locking import LockBusy, writer_lock
-from tap_plugin.vuln_mosaic.settings import SettingsError, load_settings
+from tap_plugin.vuln_mosaic.settings import SettingsError, load_file, load_settings
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts, is_stale
 from tap_plugin.vuln_mosaic.store import RecordStore, fetch_record
 
-from .conftest import PUBLISHED_SSVC, corpus, run_settings
+from .conftest import PUBLISHED_SSVC, corpus, run_settings, write_run_policy
 
 
 def test_record_round_trip_is_byte_identical(home: Path) -> None:  # store-1
@@ -142,12 +142,11 @@ def test_source_dir_refuses_escape(home: Path) -> None:
         files.source_dir(home, "osv/../../etc")
 
 
-def test_settings_defaults_when_absent(home: Path) -> None:  # settings-2
+def test_settings_file_absent_names_no_location(home: Path) -> None:  # settings-2
+    file = load_file(home)
+    assert file.feeds == () and dict(file.mirror) == {} and file.immediate_fetch is False
     s = load_settings(home)
-    assert s.sources["cvelist"].enabled and s.sources["kev"].enabled and s.sources["epss"].enabled
-    assert not s.sources["nvd"].enabled and not s.sources["osv"].enabled
-    assert s.sources["cvelist"].mode == "wanted" and s.sources["cvelist"].max_age_days == 3
-    assert s.immediate_fetch is False
+    assert s.policy_from is None and not any(source.enabled for source in s.sources.values()), "no run policy is assumed"
 
 
 @pytest.mark.parametrize(
@@ -164,7 +163,7 @@ def test_settings_defaults_when_absent(home: Path) -> None:  # settings-2
 def test_settings_schema_violations_name_the_key(bad: dict) -> None:  # settings-1
     with pytest.raises(SettingsError) as exc:
         run_settings(bad)
-    assert "settings invalid at" in str(exc.value)
+    assert "invalid at" in str(exc.value)
 
 
 def test_settings_file_invalid_json_fails_loud(home: Path) -> None:
@@ -176,8 +175,10 @@ def test_settings_file_invalid_json_fails_loud(home: Path) -> None:
 
 def test_settings_loader_reads_file(home: Path) -> None:
     home.mkdir()
-    (home / "settings.json").write_text(json.dumps({"sources": {"cvelist": {"mode": "full"}, "osv": {"enabled": True, "ecosystems": ["PyPI"]}}}))
+    (home / "settings.json").write_text(json.dumps({"immediate_fetch": True, "mirror": {"kev": "/srv/mirror/kev"}}))
+    write_run_policy(home, {"cvelist": {"mode": "full"}, "osv": {"enabled": True, "ecosystems": ["PyPI"]}})
     s = load_settings(home)
+    assert s.immediate_fetch is True and s.mirror["kev"] == Path("/srv/mirror/kev")
     assert s.sources["cvelist"].mode == "full" and s.sources["osv"].ecosystems == ("PyPI",)
 
 

@@ -13,7 +13,7 @@ from tap_plugin.vuln_mosaic import refresh as refresh_mod
 from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
 from tap_plugin.vuln_mosaic.enrich import FIELDS, facts_for, plan_patch
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
-from tap_plugin.vuln_mosaic.settings import SettingsError, parse_settings
+from tap_plugin.vuln_mosaic.settings import SettingsError, load_settings, parse_file
 from tap_plugin.vuln_mosaic.store import RecordStore
 
 from .conftest import GRID_ON, LOG4SHELL, FakeOpener, as_submit, fetcher_for, run_settings
@@ -456,8 +456,7 @@ def test_a_read_that_does_not_advance_ends_and_is_named(home, monkeypatch) -> No
 def test_a_grid_block_in_the_settings_file_is_refused_by_name(grid) -> None:
     """Whatever it holds: a read or a write turned off by hand must not quietly come back on."""
     with pytest.raises(SettingsError, match=r"settings invalid at grid: .*run configuration.*grid_enabled.*max_nodes_per_run"):
-        parse_settings({"grid": grid})
-    assert parse_settings({}).grid is None, "settings from the file alone state no grid choice"
+        parse_file({"grid": grid})
 
 
 @pytest.mark.spec("req-vuln-mosaic-enrich-23")
@@ -465,10 +464,10 @@ def test_grid_work_asked_of_settings_from_no_run_is_refused(home) -> None:
     from tap_plugin.vuln_mosaic.settings import run_grid
 
     with pytest.raises(SettingsError, match="no grid choices"):
-        run_grid(parse_settings({}))
+        run_grid(load_settings(home))
     with pytest.raises(SettingsError, match="no grid choices"):
         gridwrite.enrich_grid(
-            parse_settings({}), home, execute=lambda *a, **k: {"rows": []}, submit=lambda document: pytest.fail("wrote"),
+            load_settings(home), home, execute=lambda *a, **k: {"rows": []}, submit=lambda document: pytest.fail("wrote"),
             overwrite_sources=(), precedence=("CNA",),
         )
 
@@ -482,7 +481,7 @@ def test_the_three_grid_choices_are_required_and_nothing_defaults_them() -> None
     validation_errors = rc.validation_errors
     declaration = rc.check_declaration(cls)
     v4 = {"cvss_overwrite_sources": [], "cvss_source_precedence": ["CNA"], "csaf_vex_max_concurrent_requests": 1}
-    assert declaration.schema_version == 5
+    assert declaration.schema_version == 6
     with pytest.raises(rc.SettingsInvalidError, match="declare grid_enabled"):
         rc.migrate_settings(declaration, v4, 4)
     for name in GRID_ON:

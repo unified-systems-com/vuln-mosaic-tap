@@ -11,6 +11,8 @@ from tap_plugin.vuln_mosaic.home import SLUG, resolve_home
 from tap_plugin.vuln_mosaic.settings import load_settings
 
 from tap_plugins import PluginDataDirectoryError
+
+from .conftest import write_run_policy
 from tap_plugins.manifest import load_manifest
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -34,12 +36,13 @@ def test_the_retired_environment_variable_is_ignored(data_home, monkeypatch, tmp
     (elsewhere / "settings.json").write_text('{"sources": {"nope": {}}}')  # would fail the load if it were read
     monkeypatch.setenv("VULN_MOSAIC_HOME", str(elsewhere))
     assert resolve_home() == data_home
-    assert load_settings().sources["kev"].enabled is True
+    assert load_settings().policy_from is None, "loaded from the directory, where nothing is written yet"
 
 
 def test_the_read_functions_and_the_settings_use_the_directory(data_home) -> None:  # data-home-2
-    (data_home / "settings.json").write_text('{"sources": {"kev": {"enabled": false}}}')
-    assert load_settings().sources["kev"].enabled is False
+    (data_home / "settings.json").write_text('{"immediate_fetch": false}')
+    write_run_policy(data_home, {"kev": {"enabled": False}})
+    assert load_settings().sources["kev"].enabled is False and load_settings().sources["cvelist"].enabled is True
     assert lookup.get_cve("CVE-2022-0777").state == lookup.NOT_FETCHED
     assert (data_home / "spool" / "CVE-2022-0777").exists()  # the miss was queued in the directory
 

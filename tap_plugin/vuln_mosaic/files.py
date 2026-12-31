@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from tap_plugin.vuln_mosaic.home import SLUG
+from tap_plugin.vuln_mosaic.settings import RUN_POLICY_FILE
 from tap_plugin.vuln_mosaic.staleness import DatasetFacts
 
 KEEP_BUILDS = 2
@@ -61,6 +62,25 @@ def stage(home: Path) -> Iterator[Path]:
         if path.resolve().parent.parent != Path(home).resolve():
             raise StagingError(f"core staged in {path.parent}, which is not inside {home}; nothing was staged")
         yield path
+
+
+class RunPolicyUnwritten(RuntimeError):
+    """The policy a run uses could not be put in the data directory, so the run does not start its sources."""
+
+
+def publish_run_policy(home: Path, text: str) -> None:
+    """Put the policy a run uses at ``<home>/run-policy.json``, whole or not at all (req-vuln-mosaic-run-policy-3):
+    written in a stage core hands out and sweeps, then renamed over the file, so a killed run leaves no half file
+    and no orphan of this plugin's making. Raises ``RunPolicyUnwritten`` when it cannot."""
+    from tap_plugins import PluginDataDirectoryError
+
+    try:
+        with stage(home) as staging:
+            staged = staging / RUN_POLICY_FILE
+            staged.write_text(text)
+            os.replace(staged, Path(home) / RUN_POLICY_FILE)
+    except (OSError, StagingError, PluginDataDirectoryError) as exc:
+        raise RunPolicyUnwritten(str(exc)) from exc
 
 
 def current_build(home: Path, source: str) -> str | None:

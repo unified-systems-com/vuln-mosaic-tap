@@ -15,7 +15,7 @@ import pytest
 from tap_plugin.vuln_mosaic import ratings, vex, vex_delta
 from tap_plugin.vuln_mosaic.sources import ubuntu_cve_tracker as ubuntu_source
 
-from .conftest import GRID_ON
+from .conftest import GRID_ON, sources_config
 from .test_vuln_mosaic_distro_tracker import SCENARIO, _seed, _ubuntu_store, both, data_dir, scenario_uct  # noqa: F401
 
 ORG = "00000000-0000-4000-8000-000000000004"
@@ -206,7 +206,7 @@ def _run(monkeypatch, home, enrich, refuses=lambda document: False, path="$.batc
 
     monkeypatch.setattr(ctx, "submit_grift", submit)
     home.mkdir(parents=True, exist_ok=True)
-    (home / "settings.json").write_text(json.dumps({"sources": {name: {"enabled": False} for name in ("cvelist", "kev", "epss")}}))
+    config = replace(config, settings={**config.settings, "sources": sources_config({name: {"enabled": False} for name in ("cvelist", "kev", "epss")})})
     mod.VulnMosaicRefreshCollector(config).run(ctx)
     return submitted, seal(ctx.report, raised=False)
 
