@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.10](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.9...v0.14.10) (2026-12-31)
+
+
+### Bug Fixes
+
+* only a file link in an Ubuntu listing is a CVE file ([f18187d](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f18187d678cbde5554aaf6474fd5912d5ced3ecf))
+* only a file link in an Ubuntu listing is a CVE file (0.14 line) ([89532f3](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/89532f33c9a839cede665f37728a449fc7948893))
+
 ## [0.14.9](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.8...v0.14.9) (2026-12-31)
 
 
