@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.15.0](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.8...v0.15.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* needs tap 0.10 (a fresh 0.10 grid), compliance_core 0.10.0 and computing_core 0.17.0. What a run does with the grid moved from settings.json into the refresh run configuration, which is now at version 5 and requires grid_enabled, grid_vulnerability_types and grid_enrich_enabled with no default. A settings.json that still has a grid block is refused by name, and a version 4 configuration is refused until it is re-saved with the three fields. A run refuses grid_enrich_enabled true with grid_enabled false, and grid_enabled true with no type.
+
+### Bug Fixes
+
+* a grid read that stops advancing is named, and hands nothing on twice ([1c95281](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/1c95281b3a2e0df803241decf74f5bb421c64b21))
+* run on tap 0.10, with the grid write as GRIFT updates and no read bounds ([73c0a47](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/73c0a475a2b0f84a5dd3bf1486312dc870264c08))
+
 ## [0.14.8](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.7...v0.14.8) (2026-12-31)
 
 
