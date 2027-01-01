@@ -655,7 +655,7 @@ def _add_source_links(settings: Settings, execute: Execute, out: EnrichResult, p
             f"{counts.get(source_links.TWO_RELEASES, 0)} on a host that runs two listed releases, "
             f"{counts.get(source_links.NO_OPERATING_SYSTEM, 0)} on a host with no operating system on the grid, "
             f"{counts.get(source_links.NO_HOST, 0)} that no host installs"
-            + (f". Operating systems not listed (os_id version_id: packages): {listed}" if listed else ""),
+            + (f". Operating systems not listed (os_id version_id: number of packages): {listed}" if listed else ""),
             {"no_release": plan.no_release, "candidates": plan.candidates, "causes": dict(counts), "unlisted_systems": dict(systems)},
         )
     if plan.ambiguous:

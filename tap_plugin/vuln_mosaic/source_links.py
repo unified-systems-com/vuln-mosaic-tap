@@ -122,7 +122,7 @@ class Plan:
     already_linked: int = 0  # they have a DERIVES_FROM_SOURCE_PACKAGE edge already
     no_release: int = 0  # no host that installs them runs a release in RELEASE_TOKENS
     no_release_causes: dict[str, int] = field(default_factory=dict)  # the same packages by cause (``CAUSES``)
-    #: "<os_id> <version_id>" not in RELEASE_TOKENS -> the packages with no release that a host on it installs.
+    #: "<os_id> <version_id>" not in RELEASE_TOKENS -> how many packages with no release a host on it installs.
     unlisted_systems: dict[str, int] = field(default_factory=dict)
     not_named_on_release: int = 0  # named on some stream, but on none their hosts run
     ambiguous: list[str] = field(default_factory=list)  # statements name two sources: "<name> <version>: a, b"
@@ -143,7 +143,7 @@ def plan(
     ``version``, ``purl``). ``releases``: each package id's release tokens, over the hosts that install it.
     ``linked``: the ids of packages that already have a source edge. ``causes``: why a package with no token
     has none, as ``read_release_causes`` gives it; the count of packages with no release is then also given by
-    cause, and by unlisted operating system. It changes what is reported, never what is linked."""
+    cause, and counted by unlisted operating system. It changes what is reported, never what is linked."""
     out = Plan()
     has_edge = set(linked)
     names = {(ecosystem, binary) for ecosystem, _, _, binary in named}

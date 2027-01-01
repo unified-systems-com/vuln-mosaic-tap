@@ -285,7 +285,7 @@ def test_the_packages_with_no_release_are_reported_by_cause_and_by_unlisted_oper
     assert [progress.counts[f"source_links.no_release.{cause}"] for cause in source_links.CAUSES] == [3, 0, 0, 0]
     (entry,) = [m for m in report.entries("info") if m["message_code"] == "SOURCE_LINKS_NO_RELEASE"]
     assert entry["message"].startswith("package matching: 3 of 4 named package(s) have no host on a listed release: 3 on an operating system that is not listed, 0 on")
-    assert entry["message"].endswith("Operating systems not listed (os_id version_id: packages): amzn 2023.6: 2; rhel 9: 1; ubuntu 24.04: 1")
+    assert entry["message"].endswith("Operating systems not listed (os_id version_id: number of packages): amzn 2023.6: 2; rhel 9: 1; ubuntu 24.04: 1")
     assert entry["message_data"]["unlisted_systems"] == {"amzn 2023.6": 2, "rhel 9": 1, "ubuntu 24.04": 1}
     assert not out.problems, "it is information: nothing is wrong with the run"
 
