@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.14.14](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.13...v0.14.14) (2027-01-01)
+
+
+### Features
+
+* the Ubuntu CVE Tracker's files are fetched several at once ([b37f012](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/b37f012d9715565b877d61059bcd370c5b869080))
+* the Ubuntu CVE Tracker's files are fetched several at once ([8a35104](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8a3510453c8f09539c51afe654ffe89d349d6e9f))
+
+
+### Bug Fixes
+
+* a record that names no package is unread; a finding whose package is gone always closes ([882de52](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/882de528493418c265c95bed27a1f053086383ba))
+* a record whose withdrawn marker is not text is a record that could not be read ([fa48151](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/fa48151c2d2a4f3ce6a8e84d3be5e90fd6b970b3))
+* package matching reads only the copies the osv source is on for, and closes nothing on an uncertain record ([c0402fb](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c0402fbf6180616dd945c9d3caaf475710db1441))
+* package matching reads only the copies the osv source is on for, and closes nothing on an uncertain record ([9eb01c6](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/9eb01c606db8672816f11f7e3b1656fea2efb9a3))
+* the fetch width is asked for only when a tracker file is due; what a refusal applies goes by CVE order ([f584d9c](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f584d9c8a7b018fdb276af7c3e609fd2e009cf1b))
+* the withdrawn check covers a record with no affected entry; a qualified ecosystem is still that ecosystem ([fd99a07](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/fd99a077907f6a6475e278175bebd2abbeb77284))
+
 ## [0.14.13](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.12...v0.14.13) (2027-01-01)
 
 
