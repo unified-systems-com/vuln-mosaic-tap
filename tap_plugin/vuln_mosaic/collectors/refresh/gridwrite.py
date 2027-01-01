@@ -69,6 +69,7 @@ _SITE_ADVISORY_DOCUMENTS_UNREAD = "b3c0"
 _SITE_LINKS_UNREAD = "6e1a"
 _SITE_SOURCE_LINKS_UNPLANNED = "5b7e"
 _SITE_SOURCE_LINKS_AMBIGUOUS = "9c2d"
+_SITE_SOURCE_LINKS_NO_RELEASE = "7e3a"
 _SITE_MAL_UNPLANNED = "3e41"
 _SITE_MAL_UNREAD = "a7f0"
 _SITE_MAL_NOT_HELD = "0b9e"
@@ -641,6 +642,22 @@ def _add_source_links(settings: Settings, execute: Execute, out: EnrichResult, p
     for name in ("candidates", "links", "sources", "already_linked", "no_release", "not_named_on_release"):
         progress.set(f"source_links.{name}", getattr(plan, name))
     progress.set("source_links.ambiguous", len(plan.ambiguous))
+    for cause in source_links.CAUSES:
+        progress.set(f"source_links.no_release.{cause}", plan.no_release_causes.get(cause, 0))
+    if plan.no_release:
+        counts = plan.no_release_causes
+        systems = sorted(plan.unlisted_systems.items(), key=lambda item: (-item[1], item[0]))
+        listed = "; ".join(f"{label}: {n}" for label, n in systems)
+        progress.info(
+            _SITE_SOURCE_LINKS_NO_RELEASE, "SOURCE_LINKS_NO_RELEASE",
+            f"package matching: {plan.no_release} of {plan.candidates} named package(s) have no host on a listed release: "
+            f"{counts.get(source_links.UNLISTED, 0)} on an operating system that is not listed, "
+            f"{counts.get(source_links.TWO_RELEASES, 0)} on a host that runs two listed releases, "
+            f"{counts.get(source_links.NO_OPERATING_SYSTEM, 0)} on a host with no operating system on the grid, "
+            f"{counts.get(source_links.NO_HOST, 0)} that no host installs"
+            + (f". Operating systems not listed (os_id version_id: number of packages): {listed}" if listed else ""),
+            {"no_release": plan.no_release, "candidates": plan.candidates, "causes": dict(counts), "unlisted_systems": dict(systems)},
+        )
     if plan.ambiguous:
         _problem(
             out, progress, _SITE_SOURCE_LINKS_AMBIGUOUS, "SOURCE_LINKS_AMBIGUOUS",
