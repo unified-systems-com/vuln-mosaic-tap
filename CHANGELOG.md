@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.14.12](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.11...v0.14.12) (2027-01-01)
+
+
+### Features
+
+* opt-in stage that links installed packages to the source packages the statements name ([ccc490b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ccc490ba832f299cf5f1abd57b111de093dac622))
+* opt-in stage that links installed packages to the source packages the statements name ([16c04e1](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/16c04e120dae39f8ded2b5fdc64add76c6524a4f))
+
+
+### Bug Fixes
+
+* a CSAF statement's times read back from the grid are text again, and compared as instants ([141e3b5](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/141e3b572458513909b7e9684d0e91a7ff16f63b))
+* a time with no offset is equal only to itself; the ratings-5 marker is back on its test ([4e95585](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/4e955858f41f3d4ad96849b8f580664e38a84109))
+* an Ubuntu tracker status line outside a Patches_ block is read as it states ([6246421](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/624642142982f9d7e2368e0219bfbfbffe354a9c))
+* an Ubuntu tracker status line outside a Patches_ block is read as it states (0.14 backport) ([a3ee1c7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a3ee1c754a55067f046e02486bec7cfdf5aeaea4))
+* CSAF statement times are text when read and compared as instants (0.14 backport) ([f398b1c](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f398b1c3c116abd393016e1925c04f544ded4f81))
+* outside a block, a line keyed as a status row with an unknown or missing word refuses the file ([237c380](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/237c380d6068a6f025f956ea6ec1e55127741574))
+* outside a block, a status line whose key is not a release key refuses the file ([76ff3f2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/76ff3f2d4040615aa7fe4dbdac26cf0e96e5e8aa))
+* the source-link traversals ask for the named packages by id, not a range between two ids ([bd8c760](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/bd8c760c201abee7948583adfa8c6c8d7eec3c67))
+
+
+### Documentation
+
+* the ratings-7 row keeps this line's bounded-read rule and its test ([eb8b840](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/eb8b84019628a30a55bc55766b3395a7dacdca04))
+
 ## [0.14.11](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.10...v0.14.11) (2026-12-31)
 
 
