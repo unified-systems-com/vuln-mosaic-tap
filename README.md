@@ -56,7 +56,7 @@ Two sources read the distributions' own per-release status for each CVE the grid
 }
 ```
 
-- `ubuntu_cve_tracker` fetches the Ubuntu CVE Tracker's file for each grid CVE, one at a time, from `git.launchpad.net`.
+- `ubuntu_cve_tracker` fetches the Ubuntu CVE Tracker's file for each grid CVE from `git.launchpad.net`, as many at once as the run configuration's `ubuntu_cve_tracker_max_concurrent_requests` says.
 - `debian_security_tracker` fetches the Debian tracker's JSON once per run, conditionally (about 18 MB gzipped), from `security-tracker.debian.org`.
 
 The tracker's own word (`deferred`, `ignored`, `postponed`, `no-dsa`, ...) is kept beside the OpenVEX status. That is how a reviewer tells "waiting on a fix" from "never" from "not affected". **Upgrade order:** these sources need compliance_core 0.9.11 or later. Upgrade compliance_core first.
@@ -99,6 +99,7 @@ The same switch also compares installed language packages (npm, PyPI, crates.io,
 }
 ```
 
+- `ubuntu_cve_tracker_max_concurrent_requests`: how many Ubuntu CVE Tracker files are fetched at once. It's an integer of 1 or more, and 10 is a reasonable place to start. It is required only when the `ubuntu_cve_tracker` source is on, and it has no default: a run with that source on, a file due and this left out fails that source with a message naming the setting, and every other source still runs. Adding it changes no configuration version, so a saved configuration keeps working; **if you use the Ubuntu source, add this setting when you upgrade**, or that source stops refreshing. A 403 or 429 from the tracker still stops the source for the run, and more requests at once make one more likely.
 - `csaf_vex_max_concurrent_requests` (v3, George Q59): how many CSAF VEX documents are fetched at once from one publisher. It's an integer of 1 or more, required even when `csaf_vex` is off. **Upgrading from v0.13.x:** every existing configuration is at version 2 and is refused at run start until it's re-saved at version 3 with this key.
 - `cvss_source_precedence` (v2): the order in which CVSS sources are preferred: `CNA`, `CISA-ADP`, `NVD`, and a configured CSAF VEX publisher as `CSAF:<namespace>`, the namespace its provider metadata states. A publisher is used only when listed here, and the record's `cvss_source` is then that same string. The `csaf_vex` source must be enabled with that publisher's feed, or the run refuses the configuration. For example, to take Amazon Linux's score only where the CVE record and NVD give none, rank it last and, since it is ranked below the others, list every source below the first in `cvss_overwrite_sources` (`req-vuln-mosaic-enrich-14`):
 
