@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
@@ -116,6 +117,12 @@ def _statements_query(limit: int) -> str:
     )
 
 
+def _as_sent(row: dict[str, Any]) -> dict[str, Any]:
+    """The row with each time as text. The grid hands a time back as the instant it holds, and a row is sent again
+    as it was read when its claim is withdrawn: an instant that is not text is refused (VM-26)."""
+    return {name: value.isoformat() if isinstance(value, datetime) else value for name, value in row.items()}
+
+
 def read_current(execute: Execute | None, keep: Callable[[str], bool], page: int = 500) -> list[dict[str, Any]]:
     """vuln_mosaic's current statements whose key ``keep`` accepts, every owned field, paged by key. A read failure
     raises: with no read there is nothing to withdraw against, and the caller must not write as if there were."""
@@ -126,7 +133,7 @@ def read_current(execute: Execute | None, keep: Callable[[str], bool], page: int
     while True:
         got = execute(_statements_query(page), {"source": PRODUCER, "state": CURRENT, "after": after}).get("rows") or []
         batch = [r for r in got if isinstance(r, dict) and isinstance(r.get("source_key"), str)]
-        rows.extend(r for r in batch if keep(r["source_key"]))
+        rows.extend(_as_sent(r) for r in batch if keep(r["source_key"]))
         if len(got) < page or not batch or batch[-1]["source_key"] <= after:
             return rows
         after = batch[-1]["source_key"]
