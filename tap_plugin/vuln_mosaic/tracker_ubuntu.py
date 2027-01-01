@@ -8,12 +8,13 @@ Status" and "Ubuntu Priorities"). The lines read here are:
 
 - ``Candidate: <CVE>``, which must be the CVE asked for;
 - ``Priority: <word>``, the CVE-wide priority, and ``Priority_<source package>: <word>``, a per-package override;
-- ``<release>_<source package>: <status> (<version or note>)``, one per release and package, inside the
-  ``Patches_<source package>:`` blocks.
+- ``<release>_<source package>: <status> (<version or note>)``, one per release and package. In the tracker's
+  current files they sit inside ``Patches_<source package>:`` blocks; in its older files they follow the headers
+  with no such line. Either way the line names its release and package, and it is read as it states.
 
-Every other header and every indented continuation line is left alone. A status line that does not parse, or a
-status word outside the tracker's nine (README, "Package Status"), refuses the whole file: a skipped line would
-read as the tracker taking that claim back.
+Every other header and every indented continuation line is left alone. A status line that does not parse, a
+status word outside the tracker's nine inside a block (README, "Package Status"), or an indented status line
+refuses the whole file: a skipped line would read as the tracker taking that claim back.
 """
 
 from __future__ import annotations
@@ -35,6 +36,12 @@ _PATCHES = re.compile(r"^Patches_([^\s:]+):\s*$")
 _TAGS_PKG = re.compile(r"^Tags_[^\s:]+:")
 #: Any line shaped like a status row, wherever it sits: ``<release>_<package>: <status word>``, indented or not.
 _STATUS_SHAPED = re.compile(r"^\s*\S+_\S+:\s*(" + "|".join(re.escape(s) for s in sorted(STATUSES)) + r")(?:\s|\(|$)")
+
+#: A line keyed like a status row, whatever follows the colon: ``<release>_<package>:``. A release key starts with
+#: a lower-case letter (``jammy``, ``esm-infra/focal``, ``upstream``); the tracker's headers start with a capital,
+#: and ``Priority_``, ``Tags_`` and ``Patches_`` are read before this. Outside a block such a line is a status row
+#: or the file is refused: one with an unknown or missing word is not skipped (review round 1 on PR 179).
+_ROW_KEYED = re.compile(r"^[a-z][^\s_:]*_[^\s:]+:")
 
 @dataclass(frozen=True)
 class Row:
@@ -92,23 +99,31 @@ def parse_uct(raw: bytes, cve_id: str) -> UctRecord:
         if _TAGS_PKG.match(line):
             continue
         if package is None:
-            if _STATUS_SHAPED.match(line):  # a status row outside a Patches_ block (after a blank line, say)
-                raise IntegrityError(f"line {number}: a status line outside a Patches_ block: {line[:120]!r}")
-            continue  # another header (References:, Notes:, CVSS: ...): not ours to read
-        suffix = f"_{package}:"
-        if suffix not in line:
-            raise IntegrityError(f"line {number}: not a status line for {package!r}: {line[:120]!r}")
-        release, _, rest = line.partition(suffix)
+            if not _ROW_KEYED.match(line):
+                if _STATUS_SHAPED.match(line):  # a status word under a key that is not a release key (``Jammy_x:``)
+                    raise IntegrityError(f"line {number}: a status line whose key is not a release key: {line[:120]!r}")
+                continue  # another header (References:, Notes:, CVSS: ...): not ours to read
+            # A status row outside a Patches_ block: the tracker's older files have no such block, and a blank
+            # line ends one. The row names its own release and package, so it is read as it states (VM-27).
+            # A release key holds no underscore, so the first one ends it.
+            release, _, named = line.partition("_")
+            stated, _, rest = named.partition(":")
+        else:
+            stated = package
+            suffix = f"_{package}:"
+            if suffix not in line:
+                raise IntegrityError(f"line {number}: not a status line for {package!r}: {line[:120]!r}")
+            release, _, rest = line.partition(suffix)
         m = re.match(r"^\s*(\S+)(?:\s+\((.*)\))?\s*$", rest)
         if not release or m is None:
             raise IntegrityError(f"line {number}: a status line that does not parse: {line[:120]!r}")
         status, note = m.group(1), m.group(2)
         if status not in STATUSES:
-            raise IntegrityError(f"line {number}: unknown status {status!r} for {release}_{package}")
-        if (release, package) in seen:
-            raise IntegrityError(f"line {number}: {release}_{package} is stated twice")
-        seen.add((release, package))
-        rows.append(Row(release, package, status, note.strip() if note and note.strip() else None))
+            raise IntegrityError(f"line {number}: unknown status {status!r} for {release}_{stated}")
+        if (release, stated) in seen:
+            raise IntegrityError(f"line {number}: {release}_{stated} is stated twice")
+        seen.add((release, stated))
+        rows.append(Row(release, stated, status, note.strip() if note and note.strip() else None))
     if candidate != cve_id:
         raise IntegrityError(f"the file is for {candidate!r}, not {cve_id}")
     return UctRecord(cve_id, priority, overrides, tuple(rows))
