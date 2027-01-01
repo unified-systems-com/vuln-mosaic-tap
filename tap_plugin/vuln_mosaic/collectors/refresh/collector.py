@@ -34,6 +34,7 @@ from tap_plugin.vuln_mosaic.progress import (
     NOT_ATTEMPTED,
     PARTIAL,
     RETIRE_ALAS,
+    SOURCE_LINKS,
     STATEMENTS,
     TRACKER_PLANS,
     Progress,
@@ -382,6 +383,8 @@ def _declared_scopes(settings: Settings) -> dict[str, Scope]:
         if settings.sources["csaf_vex"].enabled:
             phases.append(CSAF_PLAN)
         phases.extend(phase for name, phase in TRACKER_PLANS.items() if settings.sources[name].enabled)
+        if settings.grid.package_matching:
+            phases.append(SOURCE_LINKS)
         phases.append(STATEMENTS)
     return {phase: _scope(phase) for phase in phases}
 

@@ -72,6 +72,8 @@ class GridSettings:
     enabled: bool = True
     vulnerability_types: tuple[str, ...] = DEFAULT_GRID_TYPES
     enrich: bool = True
+    #: Opt-in: write the source package of installed binaries the statements name (req-vuln-mosaic-source-links).
+    package_matching: bool = False
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,7 @@ def parse_settings(data: Mapping[str, Any]) -> Settings:
         enabled=given_grid.get("enabled", True),
         vulnerability_types=tuple(given_grid.get("vulnerability_types", DEFAULT_GRID_TYPES)),
         enrich=(given_grid.get("enrich") or {}).get("enabled", True),
+        package_matching=(given_grid.get("package_matching") or {}).get("enabled", False),
     )
     return Settings(
         sources=MappingProxyType(sources),
