@@ -236,7 +236,18 @@ def _run_source(name: str, ctx: RunContext, report: RunReport, sleep: Callable[[
     if name == "csaf_vex":
         store = RecordStore.open_writer(ctx.home, name)
         try:
-            return csaf_vex.refresh(ctx, store)
+            outcome = csaf_vex.refresh(ctx, store)
+            # The CVEs a held advisory document names become wanted by cvelist (alias-8). cvelist ran earlier in
+            # this run (``ORDER``), so a CVE first wanted here has its record fetched by the next run.
+            # Only where a feed states its advisory directory: otherwise no advisory document is read or held.
+            if any(feed.advisory_directory_url is not None for feed in ctx.settings.sources[name].feeds):
+                cvelist_store = RecordStore.open_writer(ctx.home, "cvelist")
+                try:
+                    with cvelist_store.transaction():
+                        outcome.counts["aliases_wanted"] = csaf_vex.want_advisory_aliases(ctx.settings, store, cvelist_store)
+                finally:
+                    cvelist_store.close()
+            return outcome
         finally:
             store.close()
     if name == "ubuntu_cve_tracker":

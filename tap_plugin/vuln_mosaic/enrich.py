@@ -28,8 +28,12 @@ The rules, in one place:
 - A node keyed by an id that is not a CVE id (a GitHub advisory, a Go vulnerability database id, an Amazon Linux
   advisory) is resolved to the CVE ids it aliases, and its KEV and EPSS groups are looked up through those
   (``req-vuln-mosaic-alias``). With several CVE aliases: KEV is listed when any of them is, with the details of the
-  one listed earliest; EPSS is the highest-scoring one's. No node field says which alias a group came from. Nothing
-  else is inherited from an alias: its title, CVSS and CWEs are claims about that CVE, not about this advisory.
+  one listed earliest; EPSS is the highest-scoring one's. No node field says which alias a group came from. Its
+  title and CVSS are never inherited: they are claims about that CVE, not about this advisory.
+- The one inherited list: a distribution advisory, whose own document names no CWE, is given the CWE ids of the
+  CVEs it covers, marked ``cwes_source = "inherited"`` (``req-vuln-mosaic-alias-7``). A list so marked is this
+  plugin's: it is recomputed on every write, and cleared with its mark when the CVEs name none. A list with no
+  mark, or another mark, is never touched.
 - ``aliases`` only grows: ids we hold that the node lacks are added after the ones it has, and none is removed.
 """
 
@@ -63,7 +67,7 @@ from tap_plugin.vuln_mosaic.records import CISA_ADP, CnaRating, CvssMetric, Pars
 # Every node field this module may write. A node is read for exactly these.
 FIELDS = (
     "title", "description", "published_at", "cvss_score", "cvss_vector", "cvss_version", "cvss_source",
-    "cwes", "aliases", "ssvc_exploitation", "ssvc_automatable", "ssvc_technical_impact", "ssvc_assessed_at",
+    "cwes", "cwes_source", "aliases", "ssvc_exploitation", "ssvc_automatable", "ssvc_technical_impact", "ssvc_assessed_at",
     "kev", "kev_added", "kev_catalog_version", "kev_due_date", "kev_required_action", "kev_ransomware_use",
     "epss_score", "epss_percentile", "epss_date", "record_url", "record_updated_at",
 )  # fmt: skip
@@ -75,7 +79,11 @@ EPSS_GROUP = ("epss_score", "epss_percentile", "epss_date")
 ALIASES = "aliases"
 #: Filled when the node has none, and when the list it has is empty (``_no_cwe``).
 CWES = "cwes"
-_GROUPED = {*CVSS_GROUP, *KEV_GROUP, *EPSS_GROUP, ALIASES}
+#: Where the ``cwes`` list came from (compliance_core 0.10.1 on). Written only with ``INHERITED``, and only on a
+#: distribution advisory's node; null on every other node: the list is the record's own.
+CWES_SOURCE = "cwes_source"
+INHERITED = "inherited"
+_GROUPED = {*CVSS_GROUP, *KEV_GROUP, *EPSS_GROUP, ALIASES, CWES, CWES_SOURCE}
 MAX_TEXT = 20_000
 
 
@@ -180,6 +188,20 @@ def _nvd_cwe_facts(cve_id: str, home: Path | None, facts: Facts) -> None:
     cwes = nvd_cwes(result.record)
     if cwes:
         facts.values["cwes"] = cwes
+
+
+def _inherited_cwes(cve_ids: Sequence[str], home: Path | None) -> list[str]:
+    """The CWE ids of the held records of ``cve_ids``, each by the rule its own node is filled by, as one sorted list.
+
+    The CVE record's own CWEs, else NVD's (``_nvd_cwe_facts``). A CVE whose record is not held, or is rejected,
+    gives none. Reads only: nothing is queued here (the refresh makes an advisory's CVEs wanted, ``alias-8``)."""
+    found: set[str] = set()
+    for cve_id in cve_ids:
+        own = Facts()
+        _cve_facts(cve_id, home, own)
+        _nvd_cwe_facts(cve_id, home, own)
+        found.update(own.values.get(CWES) or ())
+    return sorted(found)
 
 
 def _nvd_metric(cve_id: str, home: Path | None) -> CvssMetric | None:
@@ -371,7 +393,7 @@ def facts_for(
         own = advisories.record(vuln_id) if advisories is not None else None
         if own is not None:
             # The advisory's own document (req-vuln-mosaic-alias-6): its description, dates and address. No title:
-            # the document's is only the id again. No CWE and no CVSS: the document carries none.
+            # the document's is only the id again. No CWE of its own and no CVSS: the document carries none.
             values = {
                 "description": _clip(own.description), "published_at": own.published,
                 "record_updated_at": own.updated, "record_url": _clip(own.url),
@@ -381,6 +403,11 @@ def facts_for(
             _alias_facts(cve_ids, cve_ids, home, facts)
         elif own is None:
             facts.unresolved = True
+        if cve_ids or own is not None:
+            # Resolved: the CWEs of its CVEs, marked inherited (alias-7). An empty list is offered too: it is what
+            # clears a list this plugin wrote earlier (``_cwe_patch``); it is never written as a list.
+            facts.values[CWES] = _inherited_cwes(cve_ids, home)
+            facts.values[CWES_SOURCE] = INHERITED
     return facts
 
 
@@ -473,6 +500,38 @@ def _no_cwe(held: object) -> bool:
     return isinstance(held, list) and not held
 
 
+def _cwe_list(held: object) -> object:
+    """A held ``cwes`` as a list when it is one, or its JSON text as Gryphon may hand it back; else as it is."""
+    if isinstance(held, str):
+        try:
+            return json.loads(held)
+        except ValueError:
+            return held
+    return held
+
+
+def _cwe_patch(current: Mapping[str, Any], facts: Mapping[str, Any]) -> dict[str, Any]:
+    """What to write to ``cwes`` and ``cwes_source``; empty for nothing.
+
+    A record's own list (``facts`` carry no source) only fills: it is written when the node has no list, or an
+    empty one (VM-24), and the source is left as it is. An inherited list (``alias-7``) is written with its mark
+    under the same fill test when the node's source is null. Where the node's source is already exactly
+    ``inherited`` the list is this plugin's: it is rewritten when it differs, and both fields are cleared when
+    the CVEs name no CWE. A list whose source is anything else is another writer's and is never touched. An empty
+    list is never written, whichever source offered it."""
+    ours, held = facts.get(CWES), current.get(CWES)
+    unfilled = held is None or _no_cwe(held)
+    if facts.get(CWES_SOURCE) != INHERITED:
+        return {CWES: ours} if ours and unfilled else {}
+    if current.get(CWES_SOURCE) == INHERITED:
+        if not ours:
+            return {CWES: None, CWES_SOURCE: None}
+        return {} if _cwe_list(held) == ours else {CWES: ours}
+    if current.get(CWES_SOURCE) is None and ours and unfilled:
+        return {CWES: ours, CWES_SOURCE: INHERITED}
+    return {}
+
+
 def plan_patch(
     current: Mapping[str, Any], facts: Mapping[str, Any], *, overwrite_sources: Collection[str] = ()
 ) -> dict[str, Any]:
@@ -484,10 +543,9 @@ def plan_patch(
     for name in FIELDS:
         if name in _GROUPED or name not in facts or facts[name] is None:
             continue
-        if name == CWES and not facts[name]:
-            continue  # an empty list is never written, whichever source offered it (VM-24)
-        if current.get(name) is None or (name == CWES and _no_cwe(current[name])):
+        if current.get(name) is None:
             patch[name] = facts[name]
+    patch.update(_cwe_patch(current, facts))
     if all(name in facts for name in CVSS_GROUP) and all(current.get(name) is None for name in CVSS_GROUP):
         patch.update({name: facts[name] for name in CVSS_GROUP if name in facts})
     else:

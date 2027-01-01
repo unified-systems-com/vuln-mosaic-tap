@@ -296,7 +296,8 @@ def test_an_advisory_id_resolves_to_the_cves_of_the_held_documents_that_name_it(
     facts = facts_for(ALAS, home, precedence=ORDER, advisories=found)
     v = facts.values
     assert v["aliases"] == ["CVE-2024-6387"] and v["kev"] is True and v["kev_added"] == "2024-07-02" and v["epss_score"] == 0.6
-    assert not facts.unresolved and not {"title", "cvss_score", "cwes", "record_url"} & v.keys(), "nothing else is the advisory's"
+    assert not facts.unresolved and not {"title", "cvss_score", "record_url"} & v.keys(), "nothing else is the advisory's"
+    assert (v["cwes"], v["cwes_source"]) == ([], "inherited"), "no CVE record is held: an empty inherited list, never written (alias-7)"
     assert enrich.alias_cves(ALAS, home, advisories=found) == ("CVE-2024-6387",)
 
 
