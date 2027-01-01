@@ -92,7 +92,7 @@ A vulnerability node whose id is a GitHub advisory (`GHSA-…`), a Go vulnerabil
 
 - A `GO-` id needs the `osv` source with the `Go` ecosystem enabled.
 - An `ALAS…` id needs `csaf_vex` enabled with the Amazon Linux feed. With the feed's optional `advisory_directory_url` set (for Amazon Linux, `https://alas.aws.amazon.com/data/csaf/v2/advisories/`), each refresh reads that directory's list and fetches the advisory document of every `ALAS…` id on the grid, checked against its `.sha512`, at the width `csaf_vex_max_concurrent_requests` gives. The node then gets the advisory's description, published and updated times, its address and its CVE ids as aliases, whether or not any of those CVEs is on the grid. It gets no title (the document's is only the id), and no CWE or CVSS (the document has none). An id the publisher's list does not name stays unresolved. A document over the 8 MiB record limit is quarantined with a warning naming it, and that advisory stays unresolved.
-- Without `advisory_directory_url`, an `ALAS…` id resolves only through the CVE documents held, which are fetched for the CVEs on the grid: an advisory none of whose CVEs is on the grid as its own node is not resolved.
+- Without `advisory_directory_url`, an `ALAS…` id resolves only through the CVE documents held (an advisory document held from when the setting was on is kept but not used; turning the setting off stops new writes, and fields already written to a node stay until something else writes them), which are fetched for the CVEs on the grid: an advisory none of whose CVEs is on the grid as its own node is not resolved.
 - Ids that nothing held resolves are left alone, counted (`unresolved`) and named in one warning per run.
 
 The spec is `req-vuln-mosaic-alias`.

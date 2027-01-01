@@ -61,6 +61,8 @@ class AdvisoryIndex:
         if reader is not None:
             try:
                 for feed in source.feeds:
+                    if feed.advisory_directory_url is None:
+                        continue  # not stated: advisories are not read, and a copy held from when it was is not used
                     publisher = csaf_vex.stored_publisher(reader, feed)
                     stored = reader.get(csaf_vex.advisory_record_id(feed, advisory_id)) if publisher is not None else None
                     if stored is None or stored.state != csaf_vex.PUBLISHED:
