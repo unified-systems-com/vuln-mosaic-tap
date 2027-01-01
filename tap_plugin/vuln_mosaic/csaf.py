@@ -35,7 +35,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from tap_plugin.vuln_mosaic.ids import validate_cve_id
+from tap_plugin.vuln_mosaic.ids import ALAS_ID_RE, CVE_ID_RE, validate_cve_id
 from tap_plugin.vuln_mosaic.integrity import MAX_RECORD_BYTES, IntegrityError
 from tap_plugin.vuln_mosaic.settings import CsafFeed
 
@@ -107,10 +107,10 @@ def _check_provider_metadata(raw: bytes, feed: CsafFeed) -> Publisher:
     )
     if feed.vex_directory_url not in listed:
         raise IntegrityError("provider metadata does not list the feed's VEX directory")
+    if feed.advisory_directory_url is not None and feed.advisory_directory_url not in listed:
+        raise IntegrityError("provider metadata does not list the feed's advisory directory")
     if feed.product_mapper == "amazon_linux" and (
-        namespace != AMAZON_LINUX_NAMESPACE
-        or {urlsplit(feed.provider_metadata_url).hostname, urlsplit(feed.vex_directory_url).hostname}
-        != {urlsplit(AMAZON_LINUX_NAMESPACE).hostname}
+        namespace != AMAZON_LINUX_NAMESPACE or feed.hosts != {urlsplit(AMAZON_LINUX_NAMESPACE).hostname}
     ):
         # The Amazon Linux mapper writes Amazon Linux's claims, so it reads only Amazon's own feed, on Amazon's own
         # host, never a feed that merely names Amazon's namespace (review round 1).
@@ -156,6 +156,113 @@ def _parse_changes(raw: bytes) -> dict[str, Change]:
         if held is None or changed_at > held.changed_at:
             out[cve_id] = Change(path, changed_at)
     return out
+
+
+_ADVISORY_PATH = re.compile(r"^(\d{4})/(alas[a-z0-9.\-]*)\.json$")
+
+
+def parse_advisory_changes(raw: bytes) -> dict[str, Change]:
+    """See ``_parse_advisory_changes``; any unexpected shape is an IntegrityError."""
+    return _closed(_parse_advisory_changes, raw)
+
+
+def _parse_advisory_changes(raw: bytes) -> dict[str, Change]:
+    """Every listed advisory document: advisory id -> (path, last change), from the advisory directory's
+    ``changes.csv`` (req-vuln-mosaic-alias-6). The publisher names each file by the advisory id in lower case; the
+    id is read from that name and the path is kept as listed, never built from an id. One bad row refuses the whole
+    file, as for the VEX list."""
+    if len(raw) > MAX_RECORD_BYTES:
+        raise IntegrityError(f"changes.csv larger than {MAX_RECORD_BYTES} bytes")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise IntegrityError(f"changes.csv is not UTF-8: {exc}") from None
+    out: dict[str, Change] = {}
+    for n, row in enumerate(csv.reader(io.StringIO(text)), start=1):
+        if not row:
+            continue
+        if len(row) != 2:
+            raise IntegrityError(f"changes.csv row {n} has {len(row)} fields, not 2")
+        path, changed_at = row
+        match = _ADVISORY_PATH.match(path)
+        advisory_id = match.group(2).upper() if match is not None else ""
+        if not ALAS_ID_RE.fullmatch(advisory_id) or not _INSTANT.match(changed_at):
+            raise IntegrityError(f"changes.csv row {n} is not an advisory document path and a time")
+        held = out.get(advisory_id)
+        if held is not None and held.path != path:
+            raise IntegrityError(f"changes.csv lists {advisory_id} at two paths")
+        if held is None or changed_at > held.changed_at:
+            out[advisory_id] = Change(path, changed_at)
+    return out
+
+
+@dataclass(frozen=True)
+class AdvisoryRecord:
+    """What a publisher's own advisory document says of the advisory (req-vuln-mosaic-alias-6)."""
+
+    advisory_id: str
+    cve_ids: tuple[str, ...]  # in the document's order, each once
+    description: str | None
+    published: str | None
+    updated: str | None
+    url: str | None
+
+
+def parse_advisory(raw: bytes, advisory_id: str, publisher: Publisher) -> AdvisoryRecord:
+    """See ``_parse_advisory``; any unexpected shape is an IntegrityError."""
+    return _closed(_parse_advisory, raw, advisory_id, publisher)
+
+
+def _parse_advisory(raw: bytes, advisory_id: str, publisher: Publisher) -> AdvisoryRecord:
+    """The advisory a CSAF security-advisory document is about: it must be this publisher's, and its tracking id
+    must be ``advisory_id``, so a document served at another advisory's path is refused. Its CVE ids are the
+    ``cve`` of each vulnerability entry; an entry with none is skipped, one that is not a CVE id refuses the
+    document. The description is the document's first description note; the document's title is only the id
+    again and is not read. The document carries no CWE and no CVSS."""
+    data = _json_object(raw, "advisory document")
+    document = data.get("document")
+    if not isinstance(document, dict):
+        raise IntegrityError("advisory document has no document section")
+    if document.get("category") != "csaf_security_advisory":
+        raise IntegrityError(f"not a CSAF security advisory: category {document.get('category')!r}")
+    issuer = document.get("publisher")
+    if not isinstance(issuer, dict) or issuer.get("namespace") != publisher.namespace:
+        raise IntegrityError("the advisory document is not this publisher's")
+    tracking = document.get("tracking")
+    if not isinstance(tracking, dict) or tracking.get("id") != advisory_id:
+        raise IntegrityError(f"the advisory document is about {tracking.get('id') if isinstance(tracking, dict) else None!r}, not {advisory_id}")
+    vulnerabilities = data.get("vulnerabilities")
+    if vulnerabilities is not None and not isinstance(vulnerabilities, list):
+        raise IntegrityError("the advisory document's vulnerabilities are not a list")
+    cve_ids: list[str] = []
+    for entry in vulnerabilities or []:
+        if not isinstance(entry, dict):
+            raise IntegrityError("the advisory document has a vulnerability that is not an object")
+        cve = entry.get("cve")
+        if cve is None:
+            continue
+        if not isinstance(cve, str) or not CVE_ID_RE.fullmatch(cve):
+            raise IntegrityError("the advisory document names a vulnerability that is not a CVE id")
+        if cve not in cve_ids:
+            cve_ids.append(cve)
+    description = None
+    notes = document.get("notes")
+    for note in notes if isinstance(notes, list) else []:
+        if isinstance(note, dict) and note.get("category") == "description" and _text(note.get("text")):
+            description = note["text"]
+            break
+    url = None
+    references = document.get("references")
+    for reference in references if isinstance(references, list) else []:
+        if isinstance(reference, dict) and reference.get("category") == "self":
+            candidate = _text(reference.get("url"))
+            if candidate is not None and candidate.startswith("https://"):
+                url = candidate
+                break
+    return AdvisoryRecord(
+        advisory_id, tuple(cve_ids), description, _instant(tracking.get("initial_release_date")),
+        _instant(tracking.get("current_release_date")), url,
+    )  # fmt: skip
 
 
 def parse_sha512(raw: bytes) -> str:
