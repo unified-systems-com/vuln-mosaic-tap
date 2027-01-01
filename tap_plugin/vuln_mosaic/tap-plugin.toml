@@ -48,7 +48,7 @@ status = "compatible"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (compliance_core, computing_core) + self, credential-free, with no population step that reaches the network (install.offline is false: the dependencies are fetched at their pinned tags). The consumer flips self to editable."
-sha256 = "06046213a8179c4ce446ed6d6be429b7bf1316f50ab9e9769114d47b15d5e653"
+sha256 = "5f0ebf5904cb583877254be8ddffe9c7ae27eb10bf9835033debe901d28152bc"
 
 # No seeded data. The refresh collector is configurable (req-vuln-mosaic-enrich-10), so its configurations and
 # the schedules that target them are an operator's (req-tap-cares-runconfig-seed-guard-2), never this plugin's.
