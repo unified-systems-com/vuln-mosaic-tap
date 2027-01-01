@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.16.6](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.5...v0.16.6) (2027-01-01)
+
+
+### Features
+
+* an advisory id resolves from the publisher's own advisory document ([8fd4e18](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/8fd4e18f16af735b67062e92b30a19bd838d49f2))
+* an advisory id resolves from the publisher's own advisory document ([157620c](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/157620c022a07b62e54d06403a8b6523e151a849))
+
+
+### Bug Fixes
+
+* a feed that no longer states the advisory directory does not use a held copy ([4fbded0](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/4fbded05fd5ba85b8a88b7f0d7c2b803d31aa6ea))
+* advisory reading names each advisory a failed list left unread, and counts per feed ([0ab4ab7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/0ab4ab7c2da87fa74b59d80426545993e7963f27))
+
 ## [0.16.5](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.4...v0.16.5) (2027-01-01)
 
 
