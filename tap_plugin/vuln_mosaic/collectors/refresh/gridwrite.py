@@ -23,7 +23,7 @@ from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, alias_cves, facts_for, 
 from tap_plugin.vuln_mosaic.ids import CVE_ID_RE, validate_grid_id
 from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED, run_cache
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
-from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, SOURCE_LINKS, TRACKER_PLANS, Progress
+from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, MALICIOUS_PACKAGES, PARTIAL, RETIRE_ALAS, SOURCE_LINKS, TRACKER_PLANS, Progress
 from tap_plugin.vuln_mosaic.settings import Settings
 
 PAGE = 500  # nodes per read: each carries every enrichable field
@@ -61,6 +61,10 @@ _SITE_ADVISORY_DOCUMENTS_UNREAD = "b3c0"
 _SITE_LINKS_UNREAD = "6e1a"
 _SITE_SOURCE_LINKS_UNPLANNED = "5b7e"
 _SITE_SOURCE_LINKS_AMBIGUOUS = "9c2d"
+_SITE_MAL_UNPLANNED = "3e41"
+_SITE_MAL_UNREAD = "a7f0"
+_SITE_MAL_NOT_EVALUATED = "d2b6"
+_SITE_MAL_KEY_TOO_LONG = "61c8"
 CNA_RATINGS = "cna_ratings"  # the label of the CNA ratings' document
 ALAS = "alas"  # the label of the removed alas source's withdrawals
 UNRESOLVED_NAMED = 20  # ids named in the one unresolved-ids warning, as the id read names its refused values
@@ -447,6 +451,7 @@ def enrich_grid(
     for tracker_source in TRACKER_PLANS:
         _add_tracker(tracker_source, settings, home, execute, out, progress)
     _add_source_links(settings, execute, out, progress)
+    _add_malicious_packages(settings, home, execute, out, progress)
     return out
 
 
@@ -601,6 +606,57 @@ def _add_source_links(settings: Settings, execute: Execute, out: EnrichResult, p
             f"package matching: {len(plan.ambiguous)} package(s) not linked, the statements name two sources: {'; '.join(plan.ambiguous[:5])}",
         )
     progress.end(SOURCE_LINKS, COMPLETE)
+
+
+def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, out: EnrichResult, progress: Progress) -> None:
+    """The other half of the opt-in package matching (req-vuln-mosaic-mal-match): one scan run, with a finding for
+    each installed package a held malicious-package record names. A grid read that fails writes nothing and fails
+    the scope; a held copy that was not read in full closes nothing and leaves the scope partial."""
+    if not settings.grid.package_matching:
+        return
+    from datetime import UTC, datetime
+
+    from tap_plugin.vuln_mosaic import mal_match
+
+    progress.begin(MALICIOUS_PACKAGES, "Comparing installed packages with the held malicious-package records.")
+    try:
+        plan = mal_match.plan_from_grid(execute, home, now=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except Exception as exc:  # unread means unknown: no finding is written or withdrawn on a guess
+        _problem(
+            out, progress, _SITE_MAL_UNPLANNED, "MALICIOUS_PACKAGES_SKIPPED",
+            f"malicious packages: nothing was written: {type(exc).__name__}: {str(exc)[:160]}",
+        )
+        out.malicious_packages_not_planned = True
+        progress.end(MALICIOUS_PACKAGES, FAILED, reason="malicious_packages_not_planned")
+        return
+    out.batches.append((mal_match.LABEL, plan.claims))
+    nodes, edges = vex_delta.envelopes_of(plan.claims)
+    out.grift_nodes.extend(nodes)
+    out.grift_edges.extend(edges)
+    for name in ("packages", "matched", "opened", "unchanged", "withdrawn", "vulnerabilities_created", "not_closed", "key_too_long"):
+        progress.set(f"malicious_packages.{name}", getattr(plan, name))
+    progress.set("malicious_packages.not_evaluated", len(plan.not_evaluated))
+    if plan.not_evaluated:
+        _problem(
+            out, progress, _SITE_MAL_NOT_EVALUATED, "MALICIOUS_PACKAGES_NOT_EVALUATED",
+            f"malicious packages: {len(plan.not_evaluated)} record(s) name an installed package by a version range this stage does not read, "
+            f"and were not matched: {'; '.join(plan.not_evaluated[:5])}",
+        )
+    if plan.key_too_long:
+        _problem(
+            out, progress, _SITE_MAL_KEY_TOO_LONG, "MALICIOUS_PACKAGES_KEY_TOO_LONG",
+            f"malicious packages: {plan.key_too_long} match(es) not written: the finding's key would be longer than the type holds",
+        )
+    if plan.unread:
+        why = "; ".join(f"{ecosystem}: {reason}" for ecosystem, reason in sorted(plan.unread.items()))
+        _problem(
+            out, progress, _SITE_MAL_UNREAD, "MALICIOUS_PACKAGES_UNREAD",
+            f"malicious packages: installed packages of {len(plan.unread)} ecosystem(s) were not compared in full, "
+            f"and {plan.not_closed} open finding(s) of theirs were left as they are: {why}",
+        )
+        progress.end(MALICIOUS_PACKAGES, PARTIAL, reason="malicious_packages_unread")
+        return
+    progress.end(MALICIOUS_PACKAGES, COMPLETE)
 
 
 def _add_tracker(source: str, settings: Settings, home: Path, execute: Execute, out: EnrichResult, progress: Progress) -> None:

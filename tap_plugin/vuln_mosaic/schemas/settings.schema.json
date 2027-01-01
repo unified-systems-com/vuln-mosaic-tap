@@ -294,12 +294,12 @@
           }
         },
         "package_matching": {
-          "description": "Opt-in. Join what the statements say to the packages installed on the grid: for an installed package that a current fixed statement names among its binary packages, write the source package node and the derives-from edge computing_core defines. Needs grid.enabled, grid.enrich.enabled and the csaf_vex source. Off unless set.",
+          "description": "Opt-in. Join what this plugin holds to the packages installed on the grid. (1) For an installed package that a current fixed statement names among its binary packages, write the source package node and the derives-from edge computing_core defines; this part needs the csaf_vex source. (2) For an installed language package that a held OpenSSF malicious-package record names, write a finding from this plugin's scanner, with one scan run per refresh; this part needs the OSV ecosystems held. Needs grid.enabled and grid.enrich.enabled. Off unless set.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "enabled": {
-              "description": "Whether the refresh writes these links. Default false.",
+              "description": "Whether the refresh writes these links and findings. Default false.",
               "type": "boolean"
             }
           }

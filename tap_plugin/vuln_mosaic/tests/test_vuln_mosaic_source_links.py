@@ -339,7 +339,7 @@ def test_the_stage_has_its_own_scope_only_when_on() -> None:
 
     assert "grid:source_links" not in _declared_scopes(parse_settings({}))
     scopes = list(_declared_scopes(parse_settings(ON)))
-    assert scopes.index("grid:source_links") == scopes.index("grid:statements") - 1
+    assert scopes.index("grid:source_links") < scopes.index("grid:statements")
 
 
 @pytest.mark.spec("req-vuln-mosaic-source-links-3")
