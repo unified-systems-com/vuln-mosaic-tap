@@ -56,8 +56,8 @@ def home(data_home):  # type: ignore[no-untyped-def]
     return data_home
 
 
-def settings(feed: dict[str, Any] = WITH_ADVISORIES):  # type: ignore[no-untyped-def]
-    return parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [feed]}}})
+def settings(feed: dict[str, Any] | None = None):  # type: ignore[no-untyped-def]
+    return parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": [WITH_ADVISORIES if feed is None else feed]}}})
 
 
 def routes(body: bytes | None = None, changed: str = LISTED, **override: Any) -> dict[str, Any]:
@@ -73,7 +73,7 @@ def routes(body: bytes | None = None, changed: str = LISTED, **override: Any) ->
     return out
 
 
-def ctx(home, clock, opener, ids=(ALAS,), feed=WITH_ADVISORIES):  # type: ignore[no-untyped-def]
+def ctx(home, clock, opener, ids=(ALAS,), feed=None):  # type: ignore[no-untyped-def]
     made = make_context(home, None, clock, settings(feed), fetcher_for(opener))
     made.grid_ids = tuple(ids)
     made.csaf_max_concurrent_requests = 2
