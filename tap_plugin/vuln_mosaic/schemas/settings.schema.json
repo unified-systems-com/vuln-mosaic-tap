@@ -164,6 +164,11 @@
                     "type": "string",
                     "pattern": "^https://[^/\\s]+/\\S*/$"
                   },
+                  "advisory_directory_url": {
+                    "description": "Optional. The publisher's directory of advisory documents, ending in '/'; provider-metadata must list it. Stated, the source also reads the advisory document of each advisory id on the grid, so a node keyed by that id gets the advisory's description, dates and CVE ids. Left out, advisories are not read.",
+                    "type": "string",
+                    "pattern": "^https://[^/\\s]+/\\S*/$"
+                  },
                   "product_mapper": {
                     "description": "How the publisher's product ids become package streams. Only Amazon Linux's is built.",
                     "enum": [

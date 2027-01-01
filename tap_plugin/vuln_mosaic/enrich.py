@@ -368,9 +368,18 @@ def facts_for(
             _alias_facts(record.aliases, record.cve_ids, home, facts)
     elif ALAS_ID_RE.fullmatch(vuln_id):
         cve_ids = tuple(advisories.cves(vuln_id)) if advisories is not None else ()
+        own = advisories.record(vuln_id) if advisories is not None else None
+        if own is not None:
+            # The advisory's own document (req-vuln-mosaic-alias-6): its description, dates and address. No title:
+            # the document's is only the id again. No CWE and no CVSS: the document carries none.
+            values = {
+                "description": _clip(own.description), "published_at": own.published,
+                "record_updated_at": own.updated, "record_url": _clip(own.url),
+            }  # fmt: skip
+            facts.values.update({k: v for k, v in values.items() if v is not None})
         if cve_ids:
             _alias_facts(cve_ids, cve_ids, home, facts)
-        else:
+        elif own is None:
             facts.unresolved = True
     return facts
 

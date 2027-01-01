@@ -37,11 +37,13 @@ from tap_plugin.vuln_mosaic.csaf import (
     Publisher,
     check_integrity,
     check_provider_metadata,
+    parse_advisory,
+    parse_advisory_changes,
     parse_changes,
     parse_document,
 )
-from tap_plugin.vuln_mosaic.fetch import Fetcher, FetchError
-from tap_plugin.vuln_mosaic.ids import validate_cve_id
+from tap_plugin.vuln_mosaic.fetch import Fetcher, FetchError, TooLarge
+from tap_plugin.vuln_mosaic.ids import ALAS_ID_RE, validate_cve_id
 from tap_plugin.vuln_mosaic.integrity import MAX_RECORD_BYTES, IntegrityError
 from tap_plugin.vuln_mosaic.outcome import RunContext, SourceOutcome
 from tap_plugin.vuln_mosaic.settings import CsafFeed, Settings
@@ -67,6 +69,11 @@ _SITE_ABSENT = "7dd6"
 _SITE_ABSENCE_CHECK_FAILED = "3e98"
 _SITE_STILL_SERVED = "77a1"
 _SITE_UNLISTED_UNHELD = "fdd6"
+_SITE_ADVISORY_LIST = "5b1e"
+_SITE_ADVISORY_LIST_FAILED = "c07d"
+_SITE_ADVISORY_FAILED = "94a2"
+_SITE_ADVISORY_QUARANTINED = "e6f3"
+_SITE_ADVISORY_TOO_LARGE = "2d8a"
 
 
 class Refused(Exception):
@@ -75,6 +82,12 @@ class Refused(Exception):
 
 def record_id(feed: CsafFeed, cve_id: str) -> str:
     return f"{feed.name}/{cve_id}"
+
+
+def advisory_record_id(feed: CsafFeed, advisory_id: str) -> str:
+    """The store key of a held advisory document. A feed's name has no colon, so this never starts with a feed's
+    own ``<name>/`` prefix, under which its CVE documents are kept and scanned."""
+    return f"advisory:{feed.name}/{advisory_id}"
 
 
 def path_key(feed: CsafFeed, cve_id: str) -> str:
@@ -133,6 +146,7 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
         )
         return outcome
     ids = sorted({i for i in ctx.grid_ids if _is_cve(i)})
+    advisory_ids = sorted({i for i in ctx.grid_ids if ALAS_ID_RE.fullmatch(i)})
     counts = {
         "published": 0,
         "absent": 0,
@@ -141,12 +155,19 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
         "quarantined": 0,
         "feeds_failed": 0,
         "unlisted_unconfirmed": 0,  # not listed, but not shown absent by a 404 of its own path: nothing withdrawn
+        # The advisory documents of the advisory ids on the grid, for a feed that states an advisory directory.
+        "advisories_published": 0,
+        "advisories_unchanged": 0,
+        "advisories_unlisted": 0,  # on the grid, and the publisher's list does not name it: a held copy is kept
+        "advisories_failed": 0,
+        "advisories_quarantined": 0,
+        "advisory_lists_failed": 0,
     }
     ctx.progress.set(f"{SOURCE}.grid_ids", len(ids))
     refused: str | None = None
     for feed in cfg.feeds:
         try:
-            _refresh_feed(ctx, store, feed, ids, counts, outcome)
+            _refresh_feed(ctx, store, feed, ids, advisory_ids, counts, outcome)
         except Refused as exc:
             refused = str(exc)
             ctx.progress.warn(_SITE_REFUSED, "CSAF_PUBLISHER_REFUSED", refused, {"feed": feed.name})
@@ -156,7 +177,7 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
         now = to_iso(ctx.now())
         with store.transaction():
             store.set_facts(as_of=now, checked_at=now, source_version=now, fetched_at=now)
-    outcome.counts.update(counts, grid_ids=len(ids))
+    outcome.counts.update(counts, grid_ids=len(ids), grid_advisory_ids=len(advisory_ids))
     outcome.facts = store.facts()
     outcome.source_version = outcome.facts.source_version
     outcome.stale = is_stale(outcome.facts.checked_at, cfg.max_age_days, ctx.now())
@@ -179,8 +200,9 @@ def _bump(ctx: RunContext, counts: dict[str, int], key: str) -> None:
 
 
 def _refresh_feed(
-    ctx: RunContext, store: RecordStore, feed: CsafFeed, ids: list[str], counts: dict[str, int], outcome: SourceOutcome
-) -> None:
+    ctx: RunContext, store: RecordStore, feed: CsafFeed, ids: list[str], advisory_ids: list[str], counts: dict[str, int],
+    outcome: SourceOutcome,
+) -> None:  # fmt: skip
     progress = ctx.progress
     fetcher = ctx.fetcher_factory(feed.hosts)
     try:
@@ -264,6 +286,110 @@ def _refresh_feed(
     )
     for cve_id in unlisted:
         _unlisted(ctx, fetcher, store, feed, cve_id, store.get(record_id(feed, cve_id)), counts, outcome)
+    _refresh_advisories(ctx, fetcher, store, feed, publisher, advisory_ids, counts, outcome)
+
+
+def _refresh_advisories(
+    ctx: RunContext, fetcher: Fetcher, store: RecordStore, feed: CsafFeed, publisher: Publisher, ids: list[str],
+    counts: dict[str, int], outcome: SourceOutcome,
+) -> None:  # fmt: skip
+    """The publisher's own document for each advisory id the grid holds (req-vuln-mosaic-alias-6; George, Q486a).
+
+    Only for a feed that states an advisory directory, and only when the grid holds such an id: otherwise no
+    request is made. One GET of that directory's ``changes.csv``; then, for each id it lists whose held copy is not
+    the listed change, the document and its ``.sha512``, checked before it is read, fetched at the width the VEX
+    documents are. An id the list does not name is counted and its held copy, if any, is kept: nothing here
+    withdraws. A document that fails its digest, is not that advisory's, or cannot be read whole is quarantined
+    and the held copy kept.
+
+    A failure here ends only this pass (atc2, 2026-12-31): the advisory is named in ``items_failed``, so the source
+    is incomplete, never failed, and what the feed's CVE documents gave this run stands and the source's check time
+    moves. Only a 403/429 stops the source, as everywhere: the publisher has refused further requests."""
+    base = feed.advisory_directory_url
+    if base is None or not ids:
+        return
+    progress = ctx.progress
+    try:
+        changes = parse_advisory_changes(_get(fetcher, base + "changes.csv"))
+    except (FetchError, IntegrityError) as exc:
+        _bump(ctx, counts, "advisory_lists_failed")
+        outcome.items_failed.append(f"{feed.name}: advisory list")
+        _note(outcome, f"{feed.name}: advisories: {exc}")
+        progress.warn(
+            _SITE_ADVISORY_LIST_FAILED, "CSAF_ADVISORY_LIST_SKIPPED",
+            f"{feed.name}: the advisory directory's changes.csv could not be read; no advisory is read this run and "
+            f"the held copies are kept: {exc}"[:500],
+            {"feed": feed.name, "reason": str(exc)[:300], "status": getattr(exc, "status", None)},
+        )
+        return
+    planned: list[tuple[str, str, Any]] = []  # (advisory id, store key, change), in id order
+    for advisory_id in ids:
+        change = changes.get(advisory_id)
+        if change is None:
+            _bump(ctx, counts, "advisories_unlisted")
+            continue
+        key = advisory_record_id(feed, advisory_id)
+        held = store.get(key)
+        if held is not None and held.state == PUBLISHED and held.date_updated == change.changed_at:
+            _bump(ctx, counts, "advisories_unchanged")
+            continue
+        planned.append((advisory_id, key, change))
+    progress.info(
+        _SITE_ADVISORY_LIST, "CSAF_ADVISORY_LIST_READ",
+        f"{feed.name}: the advisory list names {len(changes)} document(s); {len(ids) - counts['advisories_unlisted']} of "
+        f"the grid's {len(ids)} advisory id(s) are listed, {len(planned)} to fetch",
+        {"feed": feed.name, "listed": len(changes), "grid_ids": len(ids), "to_fetch": len(planned)},
+    )
+    fetched = _fetch_documents(ctx, feed, [c.path for _, _, c in planned], base)
+    for (advisory_id, key, change), got in zip(planned, fetched, strict=False):
+        if isinstance(got.error, Refused):
+            raise got.error  # 403/429: the source stops for the run; nothing after it is applied
+        if isinstance(got.error, TooLarge):
+            # Over the record limit (atc2, Q486b, 2026-12-31): quarantined and named with the size it exceeds; the
+            # advisory stays unresolved unless a copy is already held. Reading stops at the limit, so the document's
+            # full size is not known.
+            reason = f"larger than the {MAX_RECORD_BYTES}-byte record limit"
+            with store.transaction():
+                store.quarantine(key, reason)
+            _bump(ctx, counts, "advisories_quarantined")
+            outcome.items_failed.append(advisory_id)
+            _note(outcome, f"{advisory_id}: quarantined: {reason}")
+            progress.warn(
+                _SITE_ADVISORY_TOO_LARGE, "CSAF_ADVISORY_QUARANTINED",
+                f"{feed.name}: {advisory_id}: quarantined, {reason}; it is not read and the held copy, if any, is kept",
+                {"feed": feed.name, "advisory": advisory_id, "limit_bytes": MAX_RECORD_BYTES, "reason": reason},
+            )
+            continue
+        if got.error is not None:  # listed but not served: the held copy is kept
+            exc = got.error
+            _bump(ctx, counts, "advisories_failed")
+            outcome.items_failed.append(advisory_id)
+            _note(outcome, f"{advisory_id}: {exc}")
+            progress.warn(
+                _SITE_ADVISORY_FAILED, "CSAF_ADVISORY_SKIPPED",
+                f"{feed.name}: {advisory_id}: listed but not fetched; the held copy is kept: {exc}"[:500],
+                {"feed": feed.name, "advisory": advisory_id, "reason": str(exc)[:300], "status": getattr(exc, "status", None)},
+            )
+            continue
+        progress.add(f"{SOURCE}.advisories_fetched")
+        try:
+            check_integrity(got.raw, got.digest)
+            parse_advisory(got.raw, advisory_id, publisher)
+        except IntegrityError as exc:
+            with store.transaction():
+                store.quarantine(key, str(exc))
+            _bump(ctx, counts, "advisories_quarantined")
+            outcome.items_failed.append(advisory_id)
+            _note(outcome, f"{advisory_id}: quarantined: {exc}")
+            progress.warn(
+                _SITE_ADVISORY_QUARANTINED, "CSAF_ADVISORY_QUARANTINED",
+                f"{feed.name}: {advisory_id}: quarantined ({len(got.raw)} bytes), the held copy is kept: {exc}"[:500],
+                {"feed": feed.name, "advisory": advisory_id, "bytes": len(got.raw), "reason": str(exc)[:300]},
+            )
+            continue
+        with store.transaction():
+            store.put(key, PUBLISHED, change.changed_at, got.raw)
+        _bump(ctx, counts, "advisories_published")
 
 
 @dataclass
@@ -279,7 +405,7 @@ class _Fetched:
     ms: int = 0
 
 
-def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str, refused: threading.Event) -> _Fetched:
+def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str, refused: threading.Event, base: str | None = None) -> _Fetched:
     """A worker's fetch of one document and its .sha512. Network only: the store, the report and the progress are
     touched on the run's own thread, from the result. A 403/429 sets ``refused``, so no new document is started."""
     if refused.is_set():  # queued before the refusal was seen, starting after it: no request is sent (round 2, #96)
@@ -290,7 +416,7 @@ def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str, refused: threading.Ev
     except AttributeError:  # a test double
         pass
     out, started = _Fetched(), time.monotonic()
-    url = feed.vex_directory_url + path
+    url = (feed.vex_directory_url if base is None else base) + path
     try:
         out.requests += 1
         out.raw = _get(fetcher, url)
@@ -306,8 +432,8 @@ def _fetch_one(ctx: RunContext, feed: CsafFeed, path: str, refused: threading.Ev
     return out
 
 
-def _fetch_documents(ctx: RunContext, feed: CsafFeed, paths: list[str]) -> Iterator[_Fetched]:
-    """Each path's fetch, yielded in the order given, with up to ``csaf_max_concurrent_requests`` in flight: a sliding
+def _fetch_documents(ctx: RunContext, feed: CsafFeed, paths: list[str], base: str | None = None) -> Iterator[_Fetched]:
+    """Each path's fetch under ``base`` (the feed's VEX directory unless another is given), yielded in the order given, with up to ``csaf_max_concurrent_requests`` in flight: a sliding
     window, so a new fetch starts as each result is taken, and nothing beyond the window is held.
 
     Once any worker is refused (403/429), no further document is started: the documents already in flight finish (a
@@ -320,13 +446,14 @@ def _fetch_documents(ctx: RunContext, feed: CsafFeed, paths: list[str]) -> Itera
         )
     if not paths:
         return
+    base = feed.vex_directory_url if base is None else base
     pool = ThreadPoolExecutor(max_workers=width, thread_name_prefix="csaf-vex-fetch")
     refused = threading.Event()
     window: deque[Future[_Fetched]] = deque()
     pending = iter(paths)
     try:
         for path in pending:
-            window.append(pool.submit(_fetch_one, ctx, feed, path, refused))
+            window.append(pool.submit(_fetch_one, ctx, feed, path, refused, base))
             if len(window) >= width:
                 break
         while window:
@@ -335,7 +462,7 @@ def _fetch_documents(ctx: RunContext, feed: CsafFeed, paths: list[str]) -> Itera
             if not refused.is_set():
                 nxt = next(pending, None)
                 if nxt is not None:
-                    window.append(pool.submit(_fetch_one, ctx, feed, nxt, refused))
+                    window.append(pool.submit(_fetch_one, ctx, feed, nxt, refused, base))
             yield got
             if isinstance(got.error, Refused):
                 return
