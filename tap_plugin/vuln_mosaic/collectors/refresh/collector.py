@@ -285,6 +285,12 @@ def grid_problem(settings: dict[str, Any]) -> str | None:
             "grid_enabled is true while grid_vulnerability_types is empty: there is no type to read. Name at least "
             "one type (e.g. compliance_core__compliance_vulnerability), or turn grid_enabled off."
         )
+    if settings.get("grid_package_matching_enabled") and not (settings["grid_enabled"] and settings["grid_enrich_enabled"]):
+        return (
+            "grid_package_matching_enabled is true while grid_enabled or grid_enrich_enabled is false: package matching "
+            "reads the grid's packages and writes what it finds, so it would do nothing. Turn both on, or turn "
+            "grid_package_matching_enabled off."
+        )
     return None
 
 
