@@ -149,6 +149,12 @@ def test_a_file_queued_before_a_refusal_and_not_yet_sent_is_not_asked_for(home, 
         assert store.get(IDS[0]) is not None and all(store.get(cve_id) is None for cve_id in IDS[1:])
         assert store.get_meta(source.checked_key(IDS[1])) is None, "never checked, so the next run asks for it"
         assert store.facts().checked_at is None, "the source did not finish its check"
+    tracker.answers.clear()  # the next run, with the tracker answering again
+    again, _ = run(home, clock, tracker, 2)
+    assert again.ok and IDS[1] in tracker.files[2:], "the file left unsent is asked for on the next run"
+    assert (again.counts["unchanged"], again.counts["published"]) == (1, 7), "only the file already held is not asked for again"
+    with RecordStore.open_writer(home, source.SOURCE) as store:
+        assert store.get(IDS[1]) is not None
 
 
 def test_a_run_with_files_to_ask_for_and_no_number_fails_the_source_and_asks_nothing(home, clock) -> None:  # type: ignore[no-untyped-def]
