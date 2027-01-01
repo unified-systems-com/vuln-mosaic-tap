@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.16.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.1...v0.16.2) (2027-01-01)
+
+
+### Bug Fixes
+
+* a CSAF statement's times read back from the grid are text again, and compared as instants ([da016be](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/da016be99c680d43d81b581a313d254aa096bc84))
+* a CSAF statement's times read back from the grid are text again, and compared as instants ([270d0c3](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/270d0c37f441df1219ed7a9d78df4e4142ca677b))
+* a time with no offset is equal only to itself; the ratings-5 marker is back on its test ([feb81ef](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/feb81ef912b8cf66f83a55f0b2e8592e37c796ac))
+
 ## [0.16.1](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.0...v0.16.1) (2026-12-31)
 
 
