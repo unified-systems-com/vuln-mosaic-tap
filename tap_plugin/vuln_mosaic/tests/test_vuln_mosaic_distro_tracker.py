@@ -159,6 +159,8 @@ class TestUbuntuFile:
             # Review round 2 on #112: a status row the parser would otherwise skip, and so read as withdrawn.
             scenario_uct().replace(b"jammy_examplelib:", b" jammy_examplelib:"),  # indented
             scenario_uct() + b"\njammy_examplelib: needed\n",  # outside a block, and stated twice
+            scenario_uct() + b"\njammy_otherlib: fixed-ish\n",  # outside a block, an unknown word
+            scenario_uct() + b"\njammy_otherlib:\n",  # outside a block, no word
         ],
     )
     def test_a_file_that_cannot_be_placed_whole_is_refused(self, raw: bytes) -> None:
