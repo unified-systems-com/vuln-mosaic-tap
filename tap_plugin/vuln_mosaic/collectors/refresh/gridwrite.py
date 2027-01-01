@@ -63,6 +63,7 @@ _SITE_SOURCE_LINKS_UNPLANNED = "5b7e"
 _SITE_SOURCE_LINKS_AMBIGUOUS = "9c2d"
 _SITE_MAL_UNPLANNED = "3e41"
 _SITE_MAL_UNREAD = "a7f0"
+_SITE_MAL_NOT_HELD = "0b9e"
 _SITE_MAL_NOT_EVALUATED = "d2b6"
 _SITE_MAL_KEY_TOO_LONG = "61c8"
 CNA_RATINGS = "cna_ratings"  # the label of the CNA ratings' document
@@ -611,7 +612,8 @@ def _add_source_links(settings: Settings, execute: Execute, out: EnrichResult, p
 def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, out: EnrichResult, progress: Progress) -> None:
     """The other half of the opt-in package matching (req-vuln-mosaic-mal-match): one scan run, with a finding for
     each installed package a held malicious-package record names. A grid read that fails writes nothing and fails
-    the scope; a held copy that was not read in full closes nothing and leaves the scope partial."""
+    the scope; a held copy that was not read in full closes nothing and leaves the scope partial; an ecosystem
+    with no held copy is warned of and is not a failure."""
     if not settings.grid.package_matching:
         return
     from datetime import UTC, datetime
@@ -647,11 +649,18 @@ def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, ou
             out, progress, _SITE_MAL_KEY_TOO_LONG, "MALICIOUS_PACKAGES_KEY_TOO_LONG",
             f"malicious packages: {plan.key_too_long} match(es) not written: the finding's key would be longer than the type holds",
         )
+    if plan.not_held:
+        which = "; ".join(f"{ecosystem}: {count} package(s)" for ecosystem, count in sorted(plan.not_held.items()))
+        _problem(
+            out, progress, _SITE_MAL_NOT_HELD, "MALICIOUS_PACKAGES_NOT_HELD",
+            f"malicious packages: no OSV copy is held for {len(plan.not_held)} ecosystem(s) with installed packages, so they were not compared: {which}",
+        )
+    progress.set("malicious_packages.not_compared", sum(plan.not_held.values()))
     if plan.unread:
         why = "; ".join(f"{ecosystem}: {reason}" for ecosystem, reason in sorted(plan.unread.items()))
         _problem(
             out, progress, _SITE_MAL_UNREAD, "MALICIOUS_PACKAGES_UNREAD",
-            f"malicious packages: installed packages of {len(plan.unread)} ecosystem(s) were not compared in full, "
+            f"malicious packages: the held copy of {len(plan.unread)} ecosystem(s) could not be read in full, "
             f"and {plan.not_closed} open finding(s) of theirs were left as they are: {why}",
         )
         progress.end(MALICIOUS_PACKAGES, PARTIAL, reason="malicious_packages_unread")

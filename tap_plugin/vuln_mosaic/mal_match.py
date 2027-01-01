@@ -14,8 +14,9 @@ It writes nothing on a guess:
   (``introduced: 0`` and nothing else). A record that gives some other range and no list is not evaluated: it is
   counted and named, never matched;
 - a withdrawn record matches nothing;
-- a finding is withdrawn only in a run that read its ecosystem's whole copy. A copy that is not held, or that
-  could not be read in full, closes nothing, and the run says so.
+- a finding is withdrawn only in a run that read its ecosystem's whole copy. A copy that is not held closes
+  nothing and is warned of, with the number of packages not compared; a held copy that could not be read in full
+  closes nothing and leaves the run partial.
 
 Matching is pure (``Record``, ``matches``); the zip read and the grid reads are apart, so each is tested alone.
 """
@@ -143,7 +144,8 @@ class Held:
 
     records: list[Record] = field(default_factory=list)
     read: set[str] = field(default_factory=set)  # computing_core ecosystems whose whole copy was read
-    unread: dict[str, str] = field(default_factory=dict)  # ecosystem -> why its copy was not read in full
+    unread: dict[str, str] = field(default_factory=dict)  # ecosystem -> why its held copy was not read in full
+    not_held: set[str] = field(default_factory=set)  # ecosystems with installed packages and no held copy
     scanned: int = 0  # MAL members read
     versions: dict[str, str] = field(default_factory=dict)  # ecosystem -> its copy's source version
 
@@ -151,8 +153,8 @@ class Held:
 def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
     """The ``MAL-`` records of the held OSV copies that name a wanted package: ``wanted`` maps a computing_core
     ecosystem to the normalised names installed. Every ``MAL-`` member of a listed ecosystem's zip is read and only
-    the ones naming a wanted package are kept, so memory holds the matches. An ecosystem with no held copy, or a
-    copy with a member that cannot be read, is ``unread``."""
+    the ones naming a wanted package are kept, so memory holds the matches. An ecosystem with installed packages
+    and no held copy is ``not_held``; a held copy with a member that cannot be read is ``unread``."""
     out = Held()
     for osv_ecosystem, (ecosystem, _normal) in sorted(ECOSYSTEMS.items()):
         names = wanted.get(ecosystem)
@@ -162,7 +164,7 @@ def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
         try:
             handle = files.open_current(home, f"osv/{osv_ecosystem}", "all.zip")
         except (FileNotFoundError, ValueError, OSError):
-            out.unread[ecosystem] = "no copy is held"
+            out.not_held.add(ecosystem)  # the operator holds no copy of it: not a failure, and said
             continue
         broken = 0
         with handle:
@@ -289,6 +291,7 @@ class Plan:
     key_too_long: int = 0
     not_evaluated: list[str] = field(default_factory=list)  # "<MAL id> <name>": a range this stage does not read
     unread: dict[str, str] = field(default_factory=dict)
+    not_held: dict[str, int] = field(default_factory=dict)  # ecosystem with no held copy -> its packages not compared
 
 
 def _edge(ref: str, edge_type: str, ends: dict[str, Any]) -> dict[str, Any]:
@@ -325,6 +328,9 @@ def plan(
     skipped: set[str] = set()
     for package in sorted(packages, key=lambda p: (str(p["ecosystem"]), str(p["name"]), str(p["version"]))):
         if package.get("distro") != NO_DISTRO or package["ecosystem"] not in normal:
+            continue
+        if package["ecosystem"] in held.not_held:
+            out.not_held[package["ecosystem"]] = out.not_held.get(package["ecosystem"], 0) + 1
             continue
         out.packages += 1
         for record in by_name.get((package["ecosystem"], normal[package["ecosystem"]](package["name"])), []):

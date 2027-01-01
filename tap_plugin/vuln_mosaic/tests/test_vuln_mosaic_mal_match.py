@@ -44,15 +44,17 @@ def package(name: str, version: str, ecosystem: str = "pypi", distro: str = "non
     return {"ecosystem": ecosystem, "distro": distro, "name": name, "version": version}
 
 
-def held(*documents: dict[str, Any], ecosystem: str = "PyPI", read: bool = True) -> mal_match.Held:
+def held(*documents: dict[str, Any], ecosystem: str = "PyPI", read: bool = True, held_copy: bool = True) -> mal_match.Held:
     out = mal_match.Held()
     for document in documents:
         out.records.extend(mal_match.records_of(document, ecosystem))
     target = mal_match.ECOSYSTEMS[ecosystem][0]
     if read:
         out.read.add(target)
+    elif held_copy:
+        out.unread[target] = "1 record(s) in the copy could not be read"
     else:
-        out.unread[target] = "no copy is held"
+        out.not_held.add(target)
     return out
 
 
@@ -169,8 +171,16 @@ class TestPlan:
     def test_a_copy_not_read_in_full_closes_nothing_and_the_run_is_partial(self) -> None:
         key = mal_match.finding_key(MAL, package("evil-pkg", "1.0.0"))
         plan = _plan([package("evil-pkg", "1.0.0")], held(ecosystem="PyPI", read=False), {key: {"source_key": key, "status": "open"}}, {MAL})
-        assert (plan.withdrawn, plan.not_closed, plan.outcome, plan.unread) == (0, 1, "partial", {"pypi": "no copy is held"})
+        assert (plan.withdrawn, plan.not_closed, plan.outcome) == (0, 1, "partial") and list(plan.unread) == ["pypi"]
         assert mal_match.FINDING_TYPE not in _by_type(plan)
+
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+    def test_an_ecosystem_with_no_held_copy_is_counted_closes_nothing_and_is_not_a_failure(self) -> None:
+        key = mal_match.finding_key(MAL, package("evil-pkg", "1.0.0"))
+        packages = [package("evil-pkg", "1.0.0"), package("other", "2")]
+        plan = _plan(packages, held(ecosystem="PyPI", read=False, held_copy=False), {key: {"source_key": key, "status": "open"}}, {MAL})
+        assert (plan.withdrawn, plan.not_closed, plan.outcome, plan.packages) == (0, 1, "ok", 0)
+        assert plan.not_held == {"pypi": 2} and plan.unread == {}
 
     @pytest.mark.spec("req-vuln-mosaic-mal-match-4")
     def test_a_range_this_stage_does_not_read_is_counted_and_named_never_matched(self) -> None:
@@ -196,10 +206,10 @@ class TestHeld:
         assert got.read == {"pypi", "npm", "cargo", "gem", "nuget", "golang", "maven"} and got.unread == {} and got.versions == {"pypi": "v1"}
 
     @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
-    def test_a_copy_not_held_or_with_a_broken_record_is_unread(self, home) -> None:  # type: ignore[no-untyped-def]
+    def test_a_copy_with_a_broken_record_is_unread_and_one_not_held_is_not_held(self, home) -> None:  # type: ignore[no-untyped-def]
         hold(home, "PyPI", {f"{MAL}.json": mal_record(), "MAL-2023-2.json": "{not json"})
         got = mal_match.read_held(home, {"pypi": {"evil-pkg"}, "npm": {"left-pad"}})
-        assert got.unread == {"pypi": "1 record(s) in the copy could not be read", "npm": "no copy is held"}
+        assert got.unread == {"pypi": "1 record(s) in the copy could not be read"} and got.not_held == {"npm"}
         assert "pypi" not in got.read and [r.mal_id for r in got.records] == [MAL]
 
 
