@@ -200,6 +200,16 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
             "uniqueItems": True,
             "items": {"type": "string", "pattern": _PRECEDENCE_ENTRY},
         },
+        "ubuntu_cve_tracker_max_concurrent_requests": {
+            "type": "integer",
+            "title": "Ubuntu CVE Tracker concurrent requests",
+            "description": "How many Ubuntu CVE Tracker files the refresh fetches at once. 1 is one at a time. Results "
+            "are applied in CVE order whatever finishes first, and a 403 or 429 still stops the source for the run. "
+            "Required when the ubuntu_cve_tracker source is enabled, and only then: nothing defaults it, and a run "
+            "with that source on and this left out fails that source and says so, while everything else runs "
+            "(George, Q485).",
+            "minimum": 1,
+        },
         "csaf_vex_max_concurrent_requests": {
             "type": "integer",
             "title": "CSAF VEX concurrent requests",
@@ -422,6 +432,9 @@ class VulnMosaicRefreshCollector(CollectorBase):
                 # this file, never the grid (req-vuln-mosaic-run-policy-3). The refresh writes it once it holds the
                 # writer lock, so a run refused above or locked out leaves the last run's policy as it was.
                 policy=policy_text(self.config.settings["sources"], configuration, utcnow().isoformat()),
+                # Optional in the schema, required by the source when it is on (George, Q485): absent is passed on
+                # as absent, and the ubuntu_cve_tracker source then fails with the setting's name. Nothing defaults it.
+                ubuntu_max_concurrent_requests=self.config.settings.get("ubuntu_cve_tracker_max_concurrent_requests"),
             )
         except files.RunPolicyUnwritten as exc:
             ctx.report.set_summary(f"The run policy could not be written to the plugin data directory; no source was fetched: {exc}"[:400])
