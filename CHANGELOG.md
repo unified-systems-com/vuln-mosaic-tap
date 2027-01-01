@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.14.13](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.12...v0.14.13) (2027-01-01)
+
+
+### Features
+
+* opt-in matching of installed packages against malicious-package records, written as findings ([770dba7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/770dba7699e20943c79f1b0c17f3f4d91565f2de))
+
+
+### Bug Fixes
+
+* a held copy that cannot be opened is unread, never 'not held'; the non-goals name the exception ([f02f841](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f02f841666d3f74f110ad140b3c7f3de2d1f58dc))
+* a held copy with no malicious-package record at all closes nothing ([1a07dd6](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/1a07dd605d39c74cc07ed0e3a7cb469248d22f01))
+* a record that cannot be evaluated or is not a record's shape closes no finding ([d304171](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/d3041710448b22abc312a2697ba5043e21afcdd0))
+* nothing closes on a record this stage could not fully read or evaluate ([b20e02c](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/b20e02c3475d5a8280ed7bb54957a54b61a8039f))
+
 ## [0.14.12](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.11...v0.14.12) (2027-01-01)
 
 
