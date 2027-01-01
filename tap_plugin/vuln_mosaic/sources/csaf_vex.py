@@ -313,7 +313,7 @@ def _refresh_advisories(
         changes = parse_advisory_changes(_get(fetcher, base + "changes.csv"))
     except (FetchError, IntegrityError) as exc:
         _bump(ctx, counts, "advisory_lists_failed")
-        outcome.items_failed.append(f"{feed.name}: advisory list")
+        outcome.items_failed.extend(ids)  # each advisory this feed was asked for: none of them was read
         _note(outcome, f"{feed.name}: advisories: {exc}")
         progress.warn(
             _SITE_ADVISORY_LIST_FAILED, "CSAF_ADVISORY_LIST_SKIPPED",
@@ -323,10 +323,12 @@ def _refresh_advisories(
         )
         return
     planned: list[tuple[str, str, Any]] = []  # (advisory id, store key, change), in id order
+    unlisted = 0  # for this feed alone: the count on the outcome runs across feeds
     for advisory_id in ids:
         change = changes.get(advisory_id)
         if change is None:
             _bump(ctx, counts, "advisories_unlisted")
+            unlisted += 1
             continue
         key = advisory_record_id(feed, advisory_id)
         held = store.get(key)
@@ -336,9 +338,12 @@ def _refresh_advisories(
         planned.append((advisory_id, key, change))
     progress.info(
         _SITE_ADVISORY_LIST, "CSAF_ADVISORY_LIST_READ",
-        f"{feed.name}: the advisory list names {len(changes)} document(s); {len(ids) - counts['advisories_unlisted']} of "
+        f"{feed.name}: the advisory list names {len(changes)} document(s); {len(ids) - unlisted} of "
         f"the grid's {len(ids)} advisory id(s) are listed, {len(planned)} to fetch",
-        {"feed": feed.name, "listed": len(changes), "grid_ids": len(ids), "to_fetch": len(planned)},
+        {
+            "feed": feed.name, "listed": len(changes), "grid_ids": len(ids), "grid_listed": len(ids) - unlisted,
+            "to_fetch": len(planned),
+        },  # fmt: skip
     )
     fetched = _fetch_documents(ctx, feed, [c.path for _, _, c in planned], base)
     for (advisory_id, key, change), got in zip(planned, fetched, strict=False):
