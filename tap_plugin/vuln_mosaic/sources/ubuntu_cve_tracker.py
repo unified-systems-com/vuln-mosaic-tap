@@ -16,8 +16,11 @@ file is held and that no listing names is confirmed file by file before it is ``
 no ``ETag``, and their ``Last-Modified`` is the time the page was generated (*ran* 2026-12-31: it moves with every
 request, and ``If-Modified-Since`` answers 200), so they are read in full, once per run that has a file due.
 
-A held file is read again only once its last check is older than ``max_age_days``. Requests go one at a time with
-no pacing (George, Q366a), and a 403 or 429 stops the source for the run. A file that cannot be read whole is
+A held file is read again only once its last check is older than ``max_age_days``. Files are asked for N at a time,
+N being the run configuration's ``ubuntu_cve_tracker_max_concurrent_requests`` (George, Q485, 2026-12-31): nothing
+defaults it, and a run that has files to ask for and no N fails this source. Results are applied in CVE order on the
+run's own thread, whatever finishes first. There is no pacing (George, Q366a), and a 403 or 429 stops the source for
+the run: no further file is started, and files already in flight are counted and not applied. A file that cannot be read whole is
 quarantined and the held copy kept. Off by default; the tracker states no rate limit and no data licence
 (Q366d: local use, recorded in the spec).
 """
@@ -25,8 +28,13 @@ quarantined and the held copy kept. Off by default; the tracker states no rate l
 from __future__ import annotations
 
 import re
+import threading
+import time
+from collections import Counter, deque
+from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
-from collections import Counter
 
 from tap_plugin.vuln_mosaic.fetch import FetchError
 from tap_plugin.vuln_mosaic.ids import validate_cve_id
@@ -60,6 +68,7 @@ _SITE_START = "9a20"
 _SITE_ALL_FAILED = "5e09"
 _SITE_LISTING_UNREAD = "7d3b"
 _SITE_LISTINGS_READ = "b84f"
+_SITE_WIDTH_UNDECLARED = "2c6a"
 
 
 class Refused(Exception):
@@ -211,29 +220,85 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
     counts = {"published": 0, "absent": 0, "unchanged": 0, "quarantined": 0, "failed": 0}
     ctx.progress.set(f"{SOURCE}.grid_ids", len(ids))
     ctx.progress.info(_SITE_START, "UBUNTU_TRACKER_READING", f"{SOURCE}: {len(ids)} grid CVE(s) to check, one file each.", {"grid_ids": len(ids)})
+    width = ctx.ubuntu_max_concurrent_requests
+    if ids and (width is None or width < 1):
+        # Nothing picks a number for the operator (George, Q485): the source fails, and says what to declare.
+        outcome.ok, outcome.error = False, (
+            "ubuntu_cve_tracker_max_concurrent_requests is not set: declare it in the run configuration (an integer, "
+            "1 or more: how many tracker files are fetched at once); nothing was fetched"
+        )
+        ctx.progress.warn(_SITE_WIDTH_UNDECLARED, "UBUNTU_TRACKER_WIDTH_UNDECLARED", f"{SOURCE}: {outcome.error}", {"grid_ids": len(ids)})
+        outcome.counts.update(counts, grid_ids=len(ids))
+        outcome.facts = store.facts()
+        outcome.source_version = outcome.facts.source_version
+        outcome.stale = is_stale(outcome.facts.checked_at, cfg.max_age_days, ctx.now())
+        return outcome
     fetcher = ctx.fetcher_factory(HOSTS)
     refused: str | None = None
     answers: Counter[str] = Counter()  # how each per-file request ended: "ok", "404", or the failing HTTP status
-    listings: dict[str, str] | None = None
-    asked = False  # the listings are read once, before the first file that is due
-    for cve_id in ids:
-        last = store.get_meta(checked_key(cve_id))
-        held = store.get(cve_id)
-        if last and held is not None and not is_stale(last, cfg.max_age_days, ctx.now()):
-            _bump(ctx, counts, "unchanged")
-            continue
-        try:
+    at = ""  # the CVE whose request, or whose listing read, is being made or applied: named if the tracker refuses
+
+    def due() -> Iterator[_Got | tuple[str, list[str]]]:
+        """Each CVE that is due, in order: the directories to ask, or the answer when no request is needed. Runs on
+        the run's own thread: it reads the store and, before the first file that is due, the listings."""
+        nonlocal at
+        listings: dict[str, str] | None = None
+        asked = False  # the listings are read once, before the first file that is due
+        for cve_id in ids:
+            last = store.get_meta(checked_key(cve_id))
+            held = store.get(cve_id)
+            if last and held is not None and not is_stale(last, cfg.max_age_days, ctx.now()):
+                _bump(ctx, counts, "unchanged")
+                continue
             if not asked:
+                at = cve_id
                 asked, listings = True, read_listings(ctx, fetcher)
             if listings is None or cve_id in listings or (held is not None and held.state == PUBLISHED):
                 # Unlisted but held: the listing alone withdraws nothing, the files are asked for.
-                _one(ctx, fetcher, store, cve_id, counts, outcome, answers, first=(listings or {}).get(cve_id))
+                held_dir = (listings or {}).get(cve_id) or store.get_meta(path_key(cve_id))
+                yield cve_id, ([held_dir] if held_dir in DIRECTORIES else []) + [d for d in DIRECTORIES if d != held_dir]
             else:
-                _absent(ctx, store, cve_id, counts, "no listing of active, retired or ignored names it")
+                yield _Got(cve_id, absent="no listing of active, retired or ignored names it")
+
+    # A sliding window, as the CSAF source's: up to ``width`` files in flight, a new one started as each result is
+    # taken, results applied here in CVE order. The store, the counts and the progress are touched on this thread only.
+    pool = ThreadPoolExecutor(max_workers=width or 1, thread_name_prefix="ubuntu-tracker-fetch")
+    stop = threading.Event()
+    window: deque[Future[_Got] | _Got] = deque()
+    pending = due()
+
+    def start() -> bool:
+        task = next(pending, None)
+        if task is None:
+            return False
+        window.append(task if isinstance(task, _Got) else pool.submit(_fetch_file, ctx, task[0], task[1], stop))
+        return True
+
+    try:
+        try:
+            while len(window) < (width or 1) and start():
+                pass
+            while window:
+                head = window.popleft()
+                got = head.result() if isinstance(head, Future) else head
+                at = got.cve_id
+                _account(ctx, got)
+                if got.refused is not None:
+                    raise Refused(f"the Ubuntu CVE Tracker refused with HTTP {got.refused}; stopped for this run")
+                if not got.skipped:
+                    _apply(ctx, store, got, counts, outcome, answers)
+                if not stop.is_set():
+                    start()
         except Refused as exc:
             refused = str(exc)
-            ctx.progress.warn(_SITE_REFUSED, "UBUNTU_TRACKER_REFUSED", refused, {"cve": cve_id})
-            break
+            ctx.progress.warn(_SITE_REFUSED, "UBUNTU_TRACKER_REFUSED", refused, {"cve": at})
+    finally:
+        try:
+            for waiting in window:  # in flight when the source stopped: finished, counted, never applied
+                if isinstance(waiting, Future) and not waiting.cancel():
+                    _account(ctx, waiting.result())
+        finally:
+            pool.shutdown(wait=True)
     if refused is None:  # a refusal ended the run on a request of another kind: "all requests" would be untrue
         _say_once(ctx, answers)
     if refused is None and not counts["failed"] and not counts["quarantined"]:
@@ -269,59 +334,110 @@ def _say_once(ctx: RunContext, answers: Counter[str]) -> None:
     )
 
 
-def _one(
-    ctx: RunContext,
-    fetcher: object,
-    store: RecordStore,
-    cve_id: str,
-    counts: dict[str, int],
-    outcome: SourceOutcome,
-    answers: Counter[str],
-    first: str | None = None,
-) -> None:
-    """Ask for one CVE's file: where a listing names it (``first``) or where it was last served, then the other
-    directories, since a file can move between a listing and its request."""
-    held_dir = first or store.get_meta(path_key(cve_id))
-    order = ([held_dir] if held_dir in DIRECTORIES else []) + [d for d in DIRECTORIES if d != held_dir]
+@dataclass
+class _Got:
+    """One CVE's answer as a worker fetched it, or as the listings gave it, with what it cost."""
+
+    cve_id: str
+    directory: str | None = None  # where the file was served
+    body: bytes = b""
+    error: FetchError | None = None  # not an answer about the file: the held copy is kept
+    refused: int | None = None  # the 403 or 429 that stops the source
+    absent: str | None = None  # why there is no file, when no request was needed to know
+    skipped: bool = False  # never started: a refusal came first
+    answers: list[str] = field(default_factory=list)  # how each request ended, in the order made
+    requests: int = 0
+    failed: int = 0
+    received: int = 0
+    ms: int = 0
+
+
+def _fetch_file(ctx: RunContext, cve_id: str, order: list[str], stop: threading.Event) -> _Got:
+    """A worker's fetch of one CVE's file: where a listing names it or where it was last served, then the other
+    directories, since a file can move between a listing and its request. Network only: the store, the counts and
+    the progress are touched on the run's own thread, from the result. A 403/429 sets ``stop``."""
+    got = _Got(cve_id)
+    if stop.is_set():  # queued before the refusal was seen, starting after it: no request is sent
+        got.skipped = True
+        return got
+    fetcher = ctx.fetcher_factory(HOSTS)
+    try:
+        fetcher.progress = None  # counted on the run's thread by _account, never from a worker
+    except AttributeError:  # a test double
+        pass
+    started = time.monotonic()
     for directory in order:
+        got.requests += 1
         try:
-            body, _ = fetcher.get_bytes(f"{BASE}{directory}/{cve_id}", max_bytes=MAX_RECORD_BYTES)  # type: ignore[attr-defined]
+            body, _ = fetcher.get_bytes(f"{BASE}{directory}/{cve_id}", max_bytes=MAX_RECORD_BYTES)
         except FetchError as exc:
+            got.failed += 1
             if exc.status in REFUSED:
-                raise Refused(f"the Ubuntu CVE Tracker refused with HTTP {exc.status}; stopped for this run") from None
-            answers[str(exc.status) if exc.status is not None else "no answer"] += 1
+                stop.set()
+                got.refused = exc.status
+                break
+            got.answers.append(str(exc.status) if exc.status is not None else "no answer")
             if exc.status == 404:
                 continue
-            # Not an answer about the file: the held copy is kept and nothing is withdrawn (vuln-mosaic-tap#106).
-            _bump(ctx, counts, "failed")
-            outcome.items_failed.append(cve_id)
-            ctx.progress.warn(
-                _SITE_FAILED, "UBUNTU_TRACKER_FILE_SKIPPED",
-                f"{SOURCE}: {cve_id}: not fetched; the held copy is kept: {exc}"[:500],
-                {"cve": cve_id, "reason": str(exc)[:300], "status": exc.status},
-            )
-            return
-        answers["ok"] += 1
-        try:
-            parse_uct(body, cve_id)
-        except IntegrityError as exc:
-            with store.transaction():
-                store.quarantine(cve_id, str(exc))
-            _bump(ctx, counts, "quarantined")
-            ctx.progress.warn(
-                _SITE_QUARANTINED, "UBUNTU_TRACKER_FILE_QUARANTINED",
-                f"{SOURCE}: {cve_id}: quarantined, the held copy is kept: {exc}"[:500],
-                {"cve": cve_id, "reason": str(exc)[:300]},
-            )
-            return
-        with store.transaction():
-            store.put(cve_id, PUBLISHED, None, body)
-            store.set_meta(path_key(cve_id), directory)
-            store.set_meta(checked_key(cve_id), to_iso(ctx.now()))
-        _bump(ctx, counts, "published")
+            got.error = exc
+            break
+        got.answers.append("ok")
+        got.directory, got.body, got.received = directory, body, len(body)
+        break
+    got.ms = max(0, int((time.monotonic() - started) * 1000))
+    return got
+
+
+def _account(ctx: RunContext, got: _Got) -> None:
+    """A worker's HTTP costs, counted on the run's thread under the same names Fetcher uses."""
+    if not got.requests:
         return
-    # Every directory answered 404: the tracker holds no file for this CVE.
-    _absent(ctx, store, cve_id, counts, "no tracker file in active, retired or ignored")
+    ctx.progress.add(f"{SOURCE}.http.requests", got.requests)
+    if got.failed:
+        ctx.progress.add(f"{SOURCE}.http.failed", got.failed)
+    if got.received:
+        ctx.progress.add(f"{SOURCE}.http.bytes", got.received)
+    ctx.progress.add(f"{SOURCE}.http.ms", got.ms)
+
+
+def _apply(ctx: RunContext, store: RecordStore, got: _Got, counts: dict[str, int], outcome: SourceOutcome, answers: Counter[str]) -> None:
+    """Write one CVE's answer to the store, on the run's own thread."""
+    cve_id = got.cve_id
+    answers.update(got.answers)
+    if got.absent is not None:
+        _absent(ctx, store, cve_id, counts, got.absent)
+        return
+    if got.error is not None:
+        # Not an answer about the file: the held copy is kept and nothing is withdrawn (vuln-mosaic-tap#106).
+        _bump(ctx, counts, "failed")
+        outcome.items_failed.append(cve_id)
+        ctx.progress.warn(
+            _SITE_FAILED, "UBUNTU_TRACKER_FILE_SKIPPED",
+            f"{SOURCE}: {cve_id}: not fetched; the held copy is kept: {got.error}"[:500],
+            {"cve": cve_id, "reason": str(got.error)[:300], "status": got.error.status},
+        )
+        return
+    if got.directory is None:
+        # Every directory answered 404: the tracker holds no file for this CVE.
+        _absent(ctx, store, cve_id, counts, "no tracker file in active, retired or ignored")
+        return
+    try:
+        parse_uct(got.body, cve_id)
+    except IntegrityError as exc:
+        with store.transaction():
+            store.quarantine(cve_id, str(exc))
+        _bump(ctx, counts, "quarantined")
+        ctx.progress.warn(
+            _SITE_QUARANTINED, "UBUNTU_TRACKER_FILE_QUARANTINED",
+            f"{SOURCE}: {cve_id}: quarantined, the held copy is kept: {exc}"[:500],
+            {"cve": cve_id, "reason": str(exc)[:300]},
+        )
+        return
+    with store.transaction():
+        store.put(cve_id, PUBLISHED, None, got.body)
+        store.set_meta(path_key(cve_id), got.directory)
+        store.set_meta(checked_key(cve_id), to_iso(ctx.now()))
+    _bump(ctx, counts, "published")
 
 
 def _absent(ctx: RunContext, store: RecordStore, cve_id: str, counts: dict[str, int], why: str) -> None:

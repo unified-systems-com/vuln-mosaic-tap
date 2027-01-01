@@ -142,6 +142,16 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
             "uniqueItems": True,
             "items": {"type": "string", "pattern": _PRECEDENCE_ENTRY},
         },
+        "ubuntu_cve_tracker_max_concurrent_requests": {
+            "type": "integer",
+            "title": "Ubuntu CVE Tracker concurrent requests",
+            "description": "How many Ubuntu CVE Tracker files the refresh fetches at once. 1 is one at a time. Results "
+            "are applied in CVE order whatever finishes first, and a 403 or 429 still stops the source for the run. "
+            "Required when the ubuntu_cve_tracker source is enabled, and only then: nothing defaults it, and a run "
+            "with that source on and this left out fails that source and says so, while everything else runs "
+            "(George, Q485).",
+            "minimum": 1,
+        },
         "csaf_vex_max_concurrent_requests": {
             "type": "integer",
             "title": "CSAF VEX concurrent requests",
@@ -283,6 +293,9 @@ class VulnMosaicRefreshCollector(CollectorBase):
             report = run_refresh(
                 settings=settings, grid_reader=read_grid_ids, grid_writer=writer, progress=progress,
                 csaf_max_concurrent_requests=concurrency,
+                # Optional in the schema, required by the source when it is on (George, Q485): absent is passed on
+                # as absent, and the ubuntu_cve_tracker source then fails with the setting's name. Nothing defaults it.
+                ubuntu_max_concurrent_requests=self.config.settings.get("ubuntu_cve_tracker_max_concurrent_requests"),
             )
         except LockBusy:
             summary = "Another refresh holds the writer lock; this run did nothing."
