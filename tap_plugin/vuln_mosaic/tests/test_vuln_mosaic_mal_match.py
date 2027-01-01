@@ -40,6 +40,9 @@ def home(data_home):  # type: ignore[no-untyped-def]
     return data_home
 
 
+ALL = tuple(mal_match.ECOSYSTEMS)  # every OSV ecosystem the stage compares: the osv source on for all of them
+
+
 def package(name: str, version: str, ecosystem: str = "pypi", distro: str = "none") -> dict[str, Any]:
     return {"ecosystem": ecosystem, "distro": distro, "name": name, "version": version}
 
@@ -185,14 +188,47 @@ class TestPlan:
         ranged["affected"][0]["versions"] = ["1.0"]
         plan = _plan([package("evil-pkg", "1.5")], held(ranged), {key: {"source_key": key, "status": "open"}}, {MAL})
         assert (plan.withdrawn, plan.not_closed) == (0, 1)
+        assert plan.not_evaluated == [f"{MAL} evil-pkg"], "outside the list and inside an unread range, perhaps: counted and named"
         # The package gone from the grid is known, whatever the record says: the finding closes.
         plan = _plan([package("other", "1")], held(ranged), {key: {"source_key": key, "status": "open"}}, {MAL})
         assert (plan.withdrawn, plan.not_closed) == (1, 0)
 
     @pytest.mark.spec("req-vuln-mosaic-mal-match-1")
+    def test_an_ecosystem_with_a_qualifier_is_still_that_ecosystem(self) -> None:
+        qualified = mal_record(affected=[{"package": {"ecosystem": "PyPI:https://example.invalid/simple", "name": "evil-pkg"}, "versions": ["1.0.0"]}])
+        (record,) = mal_match.records_of(qualified, "PyPI")
+        assert record.matches("1.0.0") and record.ecosystem == "pypi"
+        assert mal_match.records_of(mal_record(affected=[{"package": {"ecosystem": "PyPIx", "name": "evil-pkg"}, "versions": ["1.0.0"]}]), "PyPI") == []
+
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+    def test_a_finding_whose_package_is_gone_closes_whatever_the_copy_says(self) -> None:
+        gone = mal_match.finding_key(MAL, package("evil-pkg", "1.0.0"))
+        there = mal_match.finding_key(MAL, package("evil-pkg", "2.0.0"))
+        findings = {key: {"source_key": key, "status": "open"} for key in (gone, there)}
+        for copy in (held(read=False), held(read=False, held_copy=False)):  # a copy that could not be read; no copy to read
+            plan = _plan([package("evil-pkg", "2.0.0")], copy, findings, {MAL})
+            assert (plan.withdrawn, plan.not_closed) == (1, 1), "the package that is gone closes; the one still there does not"
+            (closed,) = _by_type(plan)[mal_match.FINDING_TYPE]
+            assert (closed["source_key"], closed["status"]) == (gone, "withdrawn")
+
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+    def test_a_withdrawn_record_may_name_no_package_and_is_still_read(self) -> None:
+        assert mal_match.readable({"id": MAL, "withdrawn": "2026-01-01T00:00:00Z"})
+        assert not mal_match.readable({"id": MAL}) and not mal_match.readable({"id": MAL, "affected": []})
+
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-4")
+    def test_a_record_that_gives_no_version_and_no_range_closes_nothing(self) -> None:
+        key = mal_match.finding_key(MAL, package("evil-pkg", "1.5"))
+        bare = mal_record(affected=[{"package": {"ecosystem": "PyPI", "name": "evil-pkg"}}])
+        (record,) = mal_match.records_of(bare, "PyPI")
+        assert record.uncertain and not record.evaluable
+        plan = _plan([package("evil-pkg", "1.5")], held(bare), {key: {"source_key": key, "status": "open"}}, {MAL})
+        assert (plan.withdrawn, plan.not_closed, plan.matched) == (0, 1, 0) and plan.not_evaluated == [f"{MAL} evil-pkg"]
+
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-1")
     def test_a_record_in_a_folder_of_the_copy_is_still_read(self, home) -> None:  # type: ignore[no-untyped-def]
         hold(home, "PyPI", {f"PyPI/{MAL}.json": mal_record()})
-        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}})
+        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}}, ALL)
         assert got.scanned == 1 and [r.mal_id for r in got.records] == [MAL] and "pypi" in got.read
 
     @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
@@ -222,14 +258,14 @@ class TestHeld:
     def test_only_the_records_that_name_an_installed_package_are_kept(self, home) -> None:  # type: ignore[no-untyped-def]
         other = mal_record("MAL-2023-1", affected=[{"package": {"ecosystem": "PyPI", "name": "other"}, "versions": ["1"]}])
         hold(home, "PyPI", {f"{MAL}.json": mal_record(), "MAL-2023-1.json": other, "PYSEC-2023-1.json": {"id": "PYSEC-2023-1"}})
-        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}, "npm": set()})
+        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}, "npm": set()}, ALL)
         assert [r.mal_id for r in got.records] == [MAL] and got.scanned == 2
         assert got.read == {"pypi", "npm", "cargo", "gem", "nuget", "golang", "maven"} and got.unread == {} and got.versions == {"pypi": "v1"}
 
     @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
     def test_a_copy_with_a_broken_record_is_unread_and_one_not_held_is_not_held(self, home) -> None:  # type: ignore[no-untyped-def]
         hold(home, "PyPI", {f"{MAL}.json": mal_record(), "MAL-2023-2.json": "{not json"})
-        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}, "npm": {"left-pad"}})
+        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}, "npm": {"left-pad"}}, ALL)
         assert got.unread == {"pypi": "1 record(s) in the copy could not be read"} and got.not_held == {"npm"}
         assert "pypi" not in got.read and [r.mal_id for r in got.records] == [MAL]
 
@@ -238,10 +274,16 @@ class TestHeld:
         "{}", "[]", '{"id": "CVE-2024-1"}', '{"id": "MAL-2023-2", "affected": 42}', '{"id": "MAL-2023-2", "affected": ["x"]}',
         '{"id": "MAL-2023-2", "affected": [{"versions": ["1"]}]}', '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI"}}]}',
         '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "versions": [1]}]}',
+        '{"id": "MAL-2023-2"}', '{"id": "MAL-2023-2", "affected": []}', '{"id": "MAL-2023-2", "affected": null, "withdrawn": ""}',
+        '{"id": "MAL-2023-2", "withdrawn": 42}',
+        '{"id": "MAL-2023-2", "affected": [], "withdrawn": 42}',
+        '{"id": "MAL-2023-2", "affected": [], "withdrawn": true}',
+        '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "ranges": {}}]}',
+        '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "ranges": ""}]}',
     ])
     def test_a_record_of_another_shape_is_unread_and_stops_nothing_else(self, home, member) -> None:  # type: ignore[no-untyped-def]
         hold(home, "PyPI", {f"{MAL}.json": mal_record(), "MAL-2023-2.json": member})
-        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}})
+        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}}, ALL)
         assert got.unread == {"pypi": "1 record(s) in the copy could not be read"} and "pypi" not in got.read
         assert [r.mal_id for r in got.records] == [MAL]
 
@@ -255,7 +297,7 @@ class TestHeld:
             raise PermissionError("denied")
 
         monkeypatch.setattr(files, "open_current", denied)
-        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}})
+        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}}, ALL)
         assert got.unread == {"pypi": "the copy could not be opened: PermissionError"} and got.not_held == set() and "pypi" not in got.read
 
 
@@ -282,7 +324,7 @@ def _run(home: Any, now: str) -> mal_match.Plan:
     from tap_grid.grift import grift_import
     from tap_grid.gryphon import execute_gryphon_raw
 
-    plan = mal_match.plan_from_grid(execute_gryphon_raw, home, now=now)
+    plan = mal_match.plan_from_grid(execute_gryphon_raw, home, now=now, listed=ALL)
     landed = grift_import(statements_document(*vex_delta.envelopes_of(plan.claims)))
     assert landed.success, landed.errors
     return plan
@@ -364,6 +406,35 @@ def test_a_held_copy_with_no_record_at_all_closes_nothing_and_the_run_is_partial
     assert _findings() == {"evil-pkg": ("open", None, "2026-12-31")}
 
 
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+def test_a_copy_the_osv_source_is_not_on_for_is_not_read_and_closes_nothing(home) -> None:  # type: ignore[no-untyped-def]
+    from tap_grid.gryphon import execute_gryphon_raw
+
+    hold(home, "PyPI", {f"{MAL}.json": mal_record()})
+    _installed("evil-pkg", "1.0.0")
+    assert _run(home, NOW).opened == 1
+    # The same copy is still on disk, and now says nothing of the package; the osv source no longer lists PyPI.
+    hold(home, "PyPI", {"MAL-2023-9.json": mal_record("MAL-2023-9", affected=[{"package": {"ecosystem": "PyPI", "name": "other"}, "versions": ["1"]}])}, build="20261021T000000")
+    for sources in ({"osv": {"enabled": False, "ecosystems": ["PyPI"]}}, {"osv": {"enabled": True, "ecosystems": ["npm"]}}):
+        out, progress = _stage(parse_settings({"grid": {"package_matching": {"enabled": True}}, "sources": sources}), home, execute_gryphon_raw)
+        counts = progress.counts
+        assert (counts["malicious_packages.not_compared"], counts["malicious_packages.withdrawn"], counts["malicious_packages.matched"]) == (1, 0, 0), sources
+        assert any("osv source is off or does not list them" in str(p) and "pypi: 1 package(s)" in str(p) for p in out.problems)
+    assert mal_match.read_held(home, {"pypi": {"evil-pkg"}}, ()).not_held == {"pypi"}
+
+
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-mal-match-2")
+def test_a_record_with_no_details_and_no_summary_still_lands_and_withdraws(home) -> None:  # type: ignore[no-untyped-def]
+    bare = {"id": MAL, "affected": [{"package": {"ecosystem": "PyPI", "name": "evil-pkg"}, "versions": ["1.0.0"]}]}
+    hold(home, "PyPI", {f"{MAL}.json": bare})
+    _installed("evil-pkg", "1.0.0")
+    assert _run(home, NOW).opened == 1 and [v[0] for v in _findings().values()] == ["open"]
+    hold(home, "PyPI", {"MAL-2023-9.json": mal_record("MAL-2023-9", affected=[{"package": {"ecosystem": "PyPI", "name": "other"}, "versions": ["1"]}])}, build="20261021T000000")
+    assert _run(home, LATER).withdrawn == 1 and [v[0] for v in _findings().values()] == ["withdrawn"]
+
+
 def test_a_key_that_is_not_this_scanners_is_never_read_as_one() -> None:
     assert mal_match.key_parts(json.dumps([MAL, mal_match.PACKAGE_TYPE, "pypi", "none", "x", "1"])) is not None
     assert mal_match.key_parts(json.dumps([MAL, "other_type", "pypi", "none", "x", "1"])) is None
@@ -372,7 +443,7 @@ def test_a_key_that_is_not_this_scanners_is_never_read_as_one() -> None:
 
 # -- in the grid write --------------------------------------------------------------------------------------------
 
-ON = {"grid": {"package_matching": {"enabled": True}}}
+ON = {"grid": {"package_matching": {"enabled": True}}, "sources": {"osv": {"enabled": True, "ecosystems": list(ALL)}}}
 
 
 def _stage(settings: Any, home: Any, execute: Any) -> tuple[Any, Any]:

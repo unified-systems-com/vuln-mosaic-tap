@@ -612,7 +612,7 @@ def _add_source_links(settings: Settings, execute: Execute, out: EnrichResult, p
 
 def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, out: EnrichResult, progress: Progress) -> None:
     """The other half of the opt-in package matching (req-vuln-mosaic-mal-match): one scan run, with a finding for
-    each installed package a held malicious-package record names. A grid read that fails writes nothing and fails
+    each package on the grid a held malicious-package record names. A grid read that fails writes nothing and fails
     the scope; a held copy that was not read in full closes nothing and leaves the scope partial; an ecosystem
     with no held copy is warned of and is not a failure."""
     if not settings.grid.package_matching:
@@ -621,9 +621,13 @@ def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, ou
 
     from tap_plugin.vuln_mosaic import mal_match
 
-    progress.begin(MALICIOUS_PACKAGES, "Comparing installed packages with the held malicious-package records.")
+    progress.begin(MALICIOUS_PACKAGES, "Comparing the packages on the grid with the held malicious-package records.")
     try:
-        plan = mal_match.plan_from_grid(execute, home, now=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        osv = settings.sources["osv"]
+        plan = mal_match.plan_from_grid(
+            execute, home, now=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            listed=osv.ecosystems if osv.enabled else (),  # a copy the osv source no longer refreshes is not read
+        )
     except Exception as exc:  # unread means unknown: no finding is written or withdrawn on a guess
         _problem(
             out, progress, _SITE_MAL_UNPLANNED, "MALICIOUS_PACKAGES_SKIPPED",
@@ -642,8 +646,8 @@ def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, ou
     if plan.not_evaluated:
         _problem(
             out, progress, _SITE_MAL_NOT_EVALUATED, "MALICIOUS_PACKAGES_NOT_EVALUATED",
-            f"malicious packages: {len(plan.not_evaluated)} record(s) name an installed package by a version range this stage does not read, "
-            f"and were not matched: {'; '.join(plan.not_evaluated[:5])}",
+            f"malicious packages: {len(plan.not_evaluated)} record(s) name a package on the grid without saying for certain which versions "
+            f"(a version range this stage does not read, or no version at all), and were not matched: {'; '.join(plan.not_evaluated[:5])}",
         )
     if plan.key_too_long:
         _problem(
@@ -654,7 +658,8 @@ def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, ou
         which = "; ".join(f"{ecosystem}: {count} package(s)" for ecosystem, count in sorted(plan.not_held.items()))
         _problem(
             out, progress, _SITE_MAL_NOT_HELD, "MALICIOUS_PACKAGES_NOT_HELD",
-            f"malicious packages: no OSV copy is held for {len(plan.not_held)} ecosystem(s) with installed packages, so they were not compared: {which}",
+            f"malicious packages: {len(plan.not_held)} ecosystem(s) with packages on the grid were not compared, because the osv "
+            f"source is off or does not list them, or no copy is held: {which}",
         )
     progress.set("malicious_packages.not_compared", sum(plan.not_held.values()))
     progress.set("malicious_packages.empty_copy", len(plan.empty))

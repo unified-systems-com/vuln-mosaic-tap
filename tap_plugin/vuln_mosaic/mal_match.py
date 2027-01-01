@@ -28,7 +28,7 @@ import re
 import uuid
 import zipfile
 from datetime import datetime
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Collection, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -94,8 +94,11 @@ class Record:
     name: str  # normalised
     versions: frozenset[str]
     every_version: bool
-    evaluable: bool  # False: a range other than "every version" and no list of versions
-    ranged: bool = False  # True: it gives a range other than "every version", which this stage does not read
+    evaluable: bool  # whether it can match at all: it is "every version" or lists versions
+    #: True when it does not say for certain which versions it names: it gives a range other than "every version",
+    #: which this stage does not read, or it gives no version and no range at all. Such a record opens a finding
+    #: for a version it lists and closes none while the package is on the grid.
+    uncertain: bool = False
     summary: str | None = None
     details: str | None = None
     published: str | None = None
@@ -111,17 +114,22 @@ def _every_version(ranges: object) -> bool:
 
 
 def readable(document: object) -> bool:
-    """Whether a ``MAL-`` member has the shape this stage reads: an object with a ``MAL-`` id whose ``affected``,
-    when given, is a list of objects that each name a package (an ecosystem and a name, both text) and whose
-    ``versions``, when given, is a list of text. Anything else is a record that could not be read, so its
+    """Whether a ``MAL-`` member has the shape this stage reads: an object with a ``MAL-`` id whose ``affected`` is a
+    list of objects that each name a package (an ecosystem and a name, both text), whose ``versions``, when given,
+    is a list of text and whose ``ranges``, when given, is a list of objects. ``withdrawn``, when given, is text,
+    and only a withdrawn record may name no package. Anything else is a record that could not be read, so its
     ecosystem's findings are not closed on the strength of it."""
     if not isinstance(document, dict) or not isinstance(document.get("id"), str) or not MAL_ID_RE.fullmatch(document["id"]):
         return False
+    if document.get("withdrawn") is not None and not isinstance(document["withdrawn"], str):
+        return False  # a withdrawn record matches nothing, so what says it is withdrawn has to be the time OSV gives
     affected = document.get("affected")
-    if affected is None:
-        return True
-    if not isinstance(affected, list):
+    if affected is not None and not isinstance(affected, list):
         return False
+    if not affected:
+        # A withdrawn record need name nothing. One that is not withdrawn and names no package says nothing this
+        # stage can use, and a member cut short looks exactly like it: it is not read as "no match".
+        return bool(document.get("withdrawn"))
     for entry in affected:
         package = entry.get("package") if isinstance(entry, dict) else None
         if not isinstance(package, dict) or not isinstance(package.get("ecosystem"), str) or not isinstance(package.get("name"), str):
@@ -129,6 +137,9 @@ def readable(document: object) -> bool:
         versions = entry.get("versions")
         if versions is not None and not (isinstance(versions, list) and all(isinstance(v, str) for v in versions)):
             return False
+        ranges = entry.get("ranges")
+        if ranges is not None and not (isinstance(ranges, list) and all(isinstance(r, dict) for r in ranges)):
+            return False  # a range container of another shape is not "no range"
     return True
 
 
@@ -144,7 +155,9 @@ def records_of(document: object, osv_ecosystem: str) -> list[Record]:
     found: list[Record] = []
     for affected in document.get("affected") or []:
         package = affected.get("package") if isinstance(affected, dict) else None
-        if not isinstance(package, dict) or package.get("ecosystem") != osv_ecosystem or not isinstance(package.get("name"), str):
+        if not isinstance(package, dict) or not isinstance(package.get("ecosystem"), str) or not isinstance(package.get("name"), str):
+            continue
+        if package["ecosystem"].split(":", 1)[0] != osv_ecosystem:  # OSV allows a qualifier after a colon
             continue
         listed = affected.get("versions")
         versions = frozenset(v for v in listed if isinstance(v, str)) if isinstance(listed, list) else frozenset()
@@ -152,8 +165,8 @@ def records_of(document: object, osv_ecosystem: str) -> list[Record]:
         every = _every_version(ranges)
         found.append(
             Record(
-                mal_id, ecosystem, normal(package["name"]), versions, every, evaluable=every or bool(versions) or not ranges,
-                ranged=bool(ranges) and not every,
+                mal_id, ecosystem, normal(package["name"]), versions, every, evaluable=every or bool(versions),
+                uncertain=not every and (bool(ranges) or not versions),
                 summary=document.get("summary") if isinstance(document.get("summary"), str) else None,
                 details=document.get("details") if isinstance(document.get("details"), str) else None,
                 published=document.get("published") if isinstance(document.get("published"), str) else None,
@@ -169,23 +182,27 @@ class Held:
     records: list[Record] = field(default_factory=list)
     read: set[str] = field(default_factory=set)  # computing_core ecosystems whose whole copy was read
     unread: dict[str, str] = field(default_factory=dict)  # ecosystem -> why its held copy was not read in full
-    not_held: set[str] = field(default_factory=set)  # ecosystems with installed packages and no held copy
+    not_held: set[str] = field(default_factory=set)  # ecosystems with packages on the grid and no copy to read
     empty: set[str] = field(default_factory=set)  # ecosystems whose held copy has no MAL- member at all
     scanned: int = 0  # MAL members read
     versions: dict[str, str] = field(default_factory=dict)  # ecosystem -> its copy's source version
 
 
-def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
+def read_held(home: Path, wanted: Mapping[str, set[str]], listed: Collection[str]) -> Held:
     """The ``MAL-`` records of the held OSV copies that name a wanted package: ``wanted`` maps a computing_core
-    ecosystem to the normalised names installed. Every ``MAL-`` member of a listed ecosystem's zip is read and only
-    the ones naming a wanted package are kept, so memory holds the matches. An ecosystem with installed packages
-    and no held copy is ``not_held``; a held copy that cannot be opened, or with a member that cannot be read, is
+    ecosystem to the normalised names on the grid. Every ``MAL-`` member of a listed ecosystem's zip is read and only
+    the ones naming a wanted package are kept, so memory holds the matches. An ecosystem with packages on the grid
+    and no held copy is ``not_held``, and so is one the run's osv source is not on for (``listed`` names the OSV
+    ecosystems it is on for): a copy left on disk by an earlier configuration is not refreshed, so it is not read; a held copy that cannot be opened, or with a member that cannot be read, is
     ``unread``."""
     out = Held()
     for osv_ecosystem, (ecosystem, _normal) in sorted(ECOSYSTEMS.items()):
         names = wanted.get(ecosystem)
         if not names:
-            out.read.add(ecosystem)  # no such package is installed: nothing of this ecosystem can match
+            out.read.add(ecosystem)  # no such package is on the grid: nothing of this ecosystem can match, and its findings' packages are gone
+            continue
+        if osv_ecosystem not in listed:
+            out.not_held.add(ecosystem)  # the osv source is off, or does not list it: a stale copy is never matched
             continue
         try:
             if files.current_build(home, f"osv/{osv_ecosystem}") is None:
@@ -375,10 +392,9 @@ def plan(
             continue
         out.packages += 1
         for record in by_name.get((package["ecosystem"], normal[package["ecosystem"]](package["name"])), []):
-            if not record.evaluable:
-                skipped.add(f"{record.mal_id} {package['name']}")
-                continue
             if not record.matches(package["version"]):
+                if record.uncertain:  # not a match by its list, and not known to be none: counted and named
+                    skipped.add(f"{record.mal_id} {package['name']}")
                 continue
             key = finding_key(record.mal_id, package)
             if len(key) > MAX_KEY:
@@ -420,20 +436,27 @@ def plan(
     # A record with a range this stage does not read says nothing certain about a version it does not list, so it
     # closes no finding whose package is still on the grid. A package that is gone is known: its finding closes.
     out.empty = {ecosystem: 0 for ecosystem in sorted(held.empty)}
-    unevaluated = {(r.mal_id, r.ecosystem, r.name) for r in held.records if r.ranged}
+    unevaluated = {(r.mal_id, r.ecosystem, r.name) for r in held.records if r.uncertain}
     present = {(p["ecosystem"], p.get("distro"), p["name"], p["version"]) for p in packages}
     for key, before in sorted(findings.items()):
         if key in seen or before.get("status") != OPEN:
             continue
         parts = key_parts(key)
-        if parts is None or parts[2] not in held.read:
-            out.not_closed += 1
-            if parts is not None and parts[2] in out.empty:
-                out.empty[parts[2]] += 1
-            continue
-        if tuple(parts[2:]) in present and (parts[0], parts[2], normal[parts[2]](parts[4])) in unevaluated:
+        if parts is None:
             out.not_closed += 1
             continue
+        # A package gone from the grid is a fact about the grid, which was read in full or nothing is written: its
+        # finding closes whatever the copy or the osv setting says. One still there closes only on a whole copy
+        # read this run, and never on a record that does not say for certain which versions it names.
+        if tuple(parts[2:]) in present:
+            if parts[2] not in held.read:
+                out.not_closed += 1
+                if parts[2] in out.empty:
+                    out.empty[parts[2]] += 1
+                continue
+            if (parts[0], parts[2], normal[parts[2]](parts[4])) in unevaluated:
+                out.not_closed += 1
+                continue
         fields = {name: before.get(name) for name in FINDING_FIELDS}
         fields.update(source=SOURCE, status=WITHDRAWN, withdrawal_reason=NOT_RETURNED, withdrawn_at=now)
         nodes.append(_finding_node(f"mal-withdrawn-{out.withdrawn}", fields))
@@ -446,9 +469,9 @@ def plan(
     return out
 
 
-def plan_from_grid(execute: Execute | None, home: Path, *, now: str, run_key: str | None = None) -> Plan:
-    """The whole plan from the grid and the held copies. Raises when the grid cannot be read; the caller then
-    writes nothing."""
+def plan_from_grid(execute: Execute | None, home: Path, *, now: str, listed: Collection[str], run_key: str | None = None) -> Plan:
+    """The whole plan from the grid and the held copies of the OSV ecosystems the run's osv source is on for
+    (``listed``). Raises when the grid cannot be read; the caller then writes nothing."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute  # late: the refresh core stays Django-free
     packages = [p for p in read_packages(execute) if p.get("distro") == NO_DISTRO]
@@ -456,7 +479,7 @@ def plan_from_grid(execute: Execute | None, home: Path, *, now: str, run_key: st
     wanted: dict[str, set[str]] = {}
     for package in packages:
         wanted.setdefault(package["ecosystem"], set()).add(normal[package["ecosystem"]](package["name"]))
-    held = read_held(home, wanted)
+    held = read_held(home, wanted, listed)
     stated = ", ".join(f"{ecosystem}={version}" for ecosystem, version in sorted(held.versions.items()))
     return plan(
         packages, held, read_findings(execute), read_vulnerabilities(execute), now=now, run_key=run_key or str(uuid.uuid4()),
