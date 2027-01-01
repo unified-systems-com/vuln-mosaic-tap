@@ -100,6 +100,8 @@ def parse_uct(raw: bytes, cve_id: str) -> UctRecord:
             continue
         if package is None:
             if not _ROW_KEYED.match(line):
+                if _STATUS_SHAPED.match(line):  # a status word under a key that is not a release key (``Jammy_x:``)
+                    raise IntegrityError(f"line {number}: a status line whose key is not a release key: {line[:120]!r}")
                 continue  # another header (References:, Notes:, CVSS: ...): not ours to read
             # A status row outside a Patches_ block: the tracker's older files have no such block, and a blank
             # line ends one. The row names its own release and package, so it is read as it states (VM-27).
