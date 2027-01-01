@@ -142,7 +142,12 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["name", "provider_metadata_url", "vex_directory_url", "product_mapper"],
+                "required": [
+                  "name",
+                  "provider_metadata_url",
+                  "vex_directory_url",
+                  "product_mapper"
+                ],
                 "properties": {
                   "name": {
                     "description": "The operator's short name for the feed; it prefixes the feed's records in the store.",
@@ -161,7 +166,9 @@
                   },
                   "product_mapper": {
                     "description": "How the publisher's product ids become package streams. Only Amazon Linux's is built.",
-                    "enum": ["amazon_linux"]
+                    "enum": [
+                      "amazon_linux"
+                    ]
                   }
                 }
               }
@@ -282,6 +289,17 @@
           "properties": {
             "enabled": {
               "description": "Whether the refresh writes to the grid. Default true.",
+              "type": "boolean"
+            }
+          }
+        },
+        "package_matching": {
+          "description": "Opt-in. Join what the statements say to the packages installed on the grid: for an installed package that a current fixed statement names among its binary packages, write the source package node and the derives-from edge computing_core defines. Needs grid.enabled, grid.enrich.enabled and the csaf_vex source. Off unless set.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "description": "Whether the refresh writes these links. Default false.",
               "type": "boolean"
             }
           }

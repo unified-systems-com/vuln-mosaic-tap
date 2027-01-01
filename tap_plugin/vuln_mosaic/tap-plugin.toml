@@ -11,7 +11,7 @@ description = "Local copies of public vulnerability data — CVE records, CISA K
 # req-vuln-mosaic-wanted-7); a configured type that is not installed is named in the run record and skipped.
 depends_on = [
   { slug = "compliance_core", min_version = "0.9.11", note = "req-vuln-mosaic-ratings, req-vuln-mosaic-csaf-vex, req-vuln-mosaic-distro-tracker: the refresh writes compliance_core__compliance_vulnerability_rating nodes with their RATES_COMPLIANCE_VULNERABILITY__compliance_core edges, and compliance_core__compliance_vex_statement nodes, by slug through GRIFT, never imported; no pyproject dependency. 0.9.11 is the first release with SCOPED_TO_COMPLIANCE_RATED_PRODUCT, which scopes a distribution tracker's per-package rating to its stream (req-vuln-mosaic-distro-tracker-9, vuln-mosaic-tap#111); 0.9.9 was the first whose VEX statement has binary_packages, which a fixed CSAF statement fills (req-vuln-mosaic-csaf-vex-11, vuln-mosaic-tap#101); 0.9.5 was the first with the rating node (compliance-core-tap#133). Declared rather than skipped when absent, so a grid on an older compliance_core fails loudly instead of silently getting no ratings (atc2, 2026-12-10; explicit over silent, Q85c)." },
-  { slug = "computing_core", min_version = "0.14.1", note = "req-vuln-mosaic-csaf-vex: the CSAF VEX statements are scoped to computing_core__package_stream nodes, written by slug through GRIFT, never imported; no pyproject dependency. 0.14.1 is the first release with package_stream (computing-core-tap#137). Declared for the same reason as compliance_core (atc2, 2026-12-11)." },
+  { slug = "computing_core", min_version = "0.16.0", note = "req-vuln-mosaic-csaf-vex, req-vuln-mosaic-source-links: the CSAF VEX statements are scoped to computing_core__package_stream nodes, and the package-matching stage writes computing_core__source_package nodes with DERIVES_FROM_SOURCE_PACKAGE__computing_core edges from installed packages, all by slug through GRIFT, never imported; no pyproject dependency. 0.16.0 is the first release whose source package is keyed by ecosystem, distro, name and version (0.15.0 put distro on the package); 0.14.1 was the first with package_stream (computing-core-tap#137). Declared for the same reason as compliance_core (atc2, 2026-12-11)." },
 ]
 
 # The plugin's working directory, owned and provisioned by core (tap's spec-tap-plugin-data-directory.md;
@@ -48,7 +48,7 @@ status = "compatible"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (compliance_core, computing_core) + self, offline, credential-free. The consumer flips self to editable."
-sha256 = "28a45c9fee77705e91be6d92c1c724f74e62279e283c65c9b3f98fd16a7ff3d2"
+sha256 = "76b321760a3335531fdbd858729eb56a481c3c496bc7b07e07e29695390b3810"
 
 # No seeded data. The refresh collector is configurable (req-vuln-mosaic-enrich-10), so its configurations and
 # the schedules that target them are an operator's (req-tap-cares-runconfig-seed-guard-2), never this plugin's.

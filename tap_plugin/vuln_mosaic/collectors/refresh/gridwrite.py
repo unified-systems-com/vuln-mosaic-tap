@@ -23,7 +23,7 @@ from tap_plugin.vuln_mosaic.enrich import FIELDS, Facts, alias_cves, facts_for, 
 from tap_plugin.vuln_mosaic.ids import CVE_ID_RE, validate_grid_id
 from tap_plugin.vuln_mosaic.lookup import FOUND, REJECTED, run_cache
 from tap_plugin.vuln_mosaic.outcome import EnrichResult
-from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, TRACKER_PLANS, Progress
+from tap_plugin.vuln_mosaic.progress import COMPLETE, CSAF_PLAN, FAILED, GRID_ENRICH, RETIRE_ALAS, SOURCE_LINKS, TRACKER_PLANS, Progress
 from tap_plugin.vuln_mosaic.settings import Settings
 
 PAGE = 500  # nodes per read: each carries every enrichable field
@@ -59,6 +59,8 @@ _SITE_HELD_RATINGS_STOPPED = "4c65"
 _SITE_IDS_UNRESOLVED = "008b"
 _SITE_ADVISORY_DOCUMENTS_UNREAD = "b3c0"
 _SITE_LINKS_UNREAD = "6e1a"
+_SITE_SOURCE_LINKS_UNPLANNED = "5b7e"
+_SITE_SOURCE_LINKS_AMBIGUOUS = "9c2d"
 CNA_RATINGS = "cna_ratings"  # the label of the CNA ratings' document
 ALAS = "alas"  # the label of the removed alas source's withdrawals
 UNRESOLVED_NAMED = 20  # ids named in the one unresolved-ids warning, as the id read names its refused values
@@ -444,6 +446,7 @@ def enrich_grid(
     _add_csaf_vex(settings, home, execute, out, progress)
     for tracker_source in TRACKER_PLANS:
         _add_tracker(tracker_source, settings, home, execute, out, progress)
+    _add_source_links(settings, execute, out, progress)
     return out
 
 
@@ -542,6 +545,9 @@ def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichR
         progress.end(CSAF_PLAN, FAILED, reason="csaf_vex_not_planned")
         return
     _take("csaf_vex", plan, execute, out, progress)
+    out.csaf_statements = [
+        dict(envelope["node"]) for envelope in plan.envelopes if envelope.get("entity", {}).get("entity_type") == vex.STATEMENT_TYPE
+    ]
     if plan.skipped_unwritable:
         _problem(
             out, progress, _SITE_CSAF_SKIPPED_UNWRITABLE, "CSAF_STATEMENTS_SKIPPED",
@@ -553,6 +559,48 @@ def _add_csaf_vex(settings: Settings, home: Path, execute: Execute, out: EnrichR
             f"csaf_vex: {plan.skipped_no_vulnerability} statement(s) skipped: their CVE has no compliance_vulnerability node",
         )
     progress.end(CSAF_PLAN, COMPLETE)
+
+
+def _add_source_links(settings: Settings, execute: Execute, out: EnrichResult, progress: Progress) -> None:
+    """The opt-in package-matching stage (req-vuln-mosaic-source-links): the source package of each installed binary
+    this run's current fixed CSAF statements name, all or nothing. With no CSAF plan this run there is nothing to
+    read the names from, and with a grid read that fails nothing is known: either way no link is written, the
+    scope fails and says why, and everything else still lands."""
+    if not settings.grid.package_matching:
+        return
+    from tap_plugin.vuln_mosaic import source_links
+
+    progress.begin(SOURCE_LINKS, "Linking installed packages to the source packages the statements name.")
+    if out.csaf_statements is None:
+        reason = "the csaf_vex source is off" if not settings.sources["csaf_vex"].enabled else "the CSAF plan was not made"
+        _problem(out, progress, _SITE_SOURCE_LINKS_UNPLANNED, "SOURCE_LINKS_SKIPPED", f"package matching: no source link was written: {reason}")
+        out.source_links_not_planned = True
+        progress.end(SOURCE_LINKS, FAILED, reason="source_links_not_planned")
+        return
+    try:
+        plan = source_links.plan_from_grid(execute, out.csaf_statements)
+    except Exception as exc:  # unread means unknown: no link is written on a guess
+        _problem(
+            out, progress, _SITE_SOURCE_LINKS_UNPLANNED, "SOURCE_LINKS_SKIPPED",
+            f"package matching: no source link was written: {type(exc).__name__}: {str(exc)[:160]}",
+        )
+        out.source_links_not_planned = True
+        progress.end(SOURCE_LINKS, FAILED, reason="source_links_not_planned")
+        return
+    if plan.claims:
+        out.batches.append((source_links.LABEL, plan.claims))
+        nodes, edges = vex_delta.envelopes_of(plan.claims)
+        out.grift_nodes.extend(nodes)
+        out.grift_edges.extend(edges)
+    for name in ("candidates", "links", "sources", "already_linked", "no_release", "not_named_on_release"):
+        progress.set(f"source_links.{name}", getattr(plan, name))
+    progress.set("source_links.ambiguous", len(plan.ambiguous))
+    if plan.ambiguous:
+        _problem(
+            out, progress, _SITE_SOURCE_LINKS_AMBIGUOUS, "SOURCE_LINKS_AMBIGUOUS",
+            f"package matching: {len(plan.ambiguous)} package(s) not linked, the statements name two sources: {'; '.join(plan.ambiguous[:5])}",
+        )
+    progress.end(SOURCE_LINKS, COMPLETE)
 
 
 def _add_tracker(source: str, settings: Settings, home: Path, execute: Execute, out: EnrichResult, progress: Progress) -> None:
