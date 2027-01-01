@@ -109,6 +109,18 @@ def _every_version(ranges: object) -> bool:
     return ranges[0].get("events") == [{"introduced": "0"}]
 
 
+def readable(document: object) -> bool:
+    """Whether a ``MAL-`` member has the shape this stage reads: an object with a ``MAL-`` id whose ``affected``,
+    when given, is a list of objects. Anything else is a record that could not be read, so its ecosystem's
+    findings are not closed on the strength of it."""
+    if not isinstance(document, dict) or not isinstance(document.get("id"), str) or not MAL_ID_RE.fullmatch(document["id"]):
+        return False
+    affected = document.get("affected")
+    if affected is None:
+        return True
+    return isinstance(affected, list) and all(isinstance(a, dict) and isinstance(a.get("package", {}), dict) for a in affected)
+
+
 def records_of(document: object, osv_ecosystem: str) -> list[Record]:
     """The records a ``MAL-`` document gives for ``osv_ecosystem``'s packages; none for a withdrawn document or
     one of another shape."""
@@ -182,6 +194,9 @@ def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
                             with archive.open(info) as member:
                                 document = json.loads(member.read(MAX_MEMBER_BYTES + 1))
                         except (zipfile.BadZipFile, ValueError, OSError):
+                            broken += 1
+                            continue
+                        if not readable(document):  # valid JSON of another shape is unread too, never "no match"
                             broken += 1
                             continue
                         out.records.extend(r for r in records_of(document, osv_ecosystem) if r.name in names)
@@ -380,11 +395,16 @@ def plan(
                         vuln = {"vuln_id": record.mal_id, "title": (record.summary or f"Malicious package {record.name}")[:255], "description": record.details}
                         nodes.append(vex._node(f"mal-vuln-{n}", vex.VULNERABILITY_TYPE, record.mal_id, {k: v for k, v in vuln.items() if v is not None}, DIMENSIONS[vex.VULNERABILITY_TYPE]))
             edges.append(_edge(f"mal-reports-{n}", REPORTS, {"from_ref": "mal-run", **finding_end}))
+    # A record this stage declined to evaluate says nothing about its package, so it closes nothing.
+    unevaluated = {(r.mal_id, r.ecosystem, r.name) for r in held.records if not r.evaluable}
     for key, before in sorted(findings.items()):
         if key in seen or before.get("status") != OPEN:
             continue
         parts = key_parts(key)
         if parts is None or parts[2] not in held.read:
+            out.not_closed += 1
+            continue
+        if (parts[0], parts[2], normal[parts[2]](parts[4]) if parts[2] in normal else parts[4]) in unevaluated:
             out.not_closed += 1
             continue
         fields = {name: before.get(name) for name in FINDING_FIELDS}

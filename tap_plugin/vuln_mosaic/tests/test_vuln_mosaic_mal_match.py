@@ -174,6 +174,14 @@ class TestPlan:
         assert (plan.withdrawn, plan.not_closed, plan.outcome) == (0, 1, "partial") and list(plan.unread) == ["pypi"]
         assert mal_match.FINDING_TYPE not in _by_type(plan)
 
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-4")
+    def test_a_record_that_turns_into_a_range_this_stage_does_not_read_closes_nothing(self) -> None:
+        key = mal_match.finding_key(MAL, package("evil-pkg", "1.5"))
+        ranged = mal_record(affected=[{"package": {"ecosystem": "PyPI", "name": "Evil_Pkg"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1.0"}, {"fixed": "2.0"}]}]}])
+        plan = _plan([package("evil-pkg", "1.5")], held(ranged), {key: {"source_key": key, "status": "open"}}, {MAL})
+        assert (plan.withdrawn, plan.not_closed, plan.matched) == (0, 1, 0) and plan.not_evaluated == [f"{MAL} evil-pkg"]
+        assert mal_match.FINDING_TYPE not in _by_type(plan)
+
     @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
     def test_an_ecosystem_with_no_held_copy_is_counted_closes_nothing_and_is_not_a_failure(self) -> None:
         key = mal_match.finding_key(MAL, package("evil-pkg", "1.0.0"))
@@ -212,6 +220,13 @@ class TestHeld:
         assert got.unread == {"pypi": "1 record(s) in the copy could not be read"} and got.not_held == {"npm"}
         assert "pypi" not in got.read and [r.mal_id for r in got.records] == [MAL]
 
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+    @pytest.mark.parametrize("member", ["{}", "[]", '{"id": "CVE-2024-1"}', '{"id": "MAL-2023-2", "affected": 42}', '{"id": "MAL-2023-2", "affected": ["x"]}'])
+    def test_a_record_of_another_shape_is_unread_and_stops_nothing_else(self, home, member) -> None:  # type: ignore[no-untyped-def]
+        hold(home, "PyPI", {f"{MAL}.json": mal_record(), "MAL-2023-2.json": member})
+        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}})
+        assert got.unread == {"pypi": "1 record(s) in the copy could not be read"} and "pypi" not in got.read
+        assert [r.mal_id for r in got.records] == [MAL]
 
     @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
     def test_a_held_copy_that_cannot_be_opened_is_unread_never_not_held(self, home, monkeypatch) -> None:  # type: ignore[no-untyped-def]
