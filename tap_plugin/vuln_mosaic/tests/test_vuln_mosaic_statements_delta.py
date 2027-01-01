@@ -111,6 +111,74 @@ def test_a_statement_that_lost_its_edge_is_sent_again_and_relinked(grid) -> None
     assert _land(grid).batches == []
 
 
+# -- CSAF claims, which carry times (VM-26) ------------------------------------------------------------------------
+
+
+def _csaf_land(home: Any) -> Any:
+    """One grid write with the CSAF feed on, landed as the collector lands it."""
+    from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
+    from tap_plugin.vuln_mosaic.collectors.refresh.collector import statements_document
+
+    from tap_grid.grift import grift_import
+    from tap_grid.gryphon import execute_gryphon_raw
+
+    from . import test_vuln_mosaic_csaf as c
+
+    result = gridwrite.enrich_grid(c._settings(), home, execute=execute_gryphon_raw, submit=grift_import, overwrite_sources=(), precedence=("CNA",))
+    for _label, claims in result.batches:
+        landed = grift_import(statements_document(*vex_delta.envelopes_of(claims)))
+        assert landed.success, landed.errors
+    return result
+
+
+@pytest.fixture
+def csaf_grid(home):  # type: ignore[no-untyped-def]
+    from tap_grid.services import create_node
+
+    from . import test_vuln_mosaic_csaf as c
+
+    assert create_node(vex.VULNERABILITY_TYPE, {"vuln_id": c.CVE}).success
+    return c._seeded(home)
+
+
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-ratings-7")
+def test_a_second_run_sends_no_csaf_claim_that_carries_times(csaf_grid) -> None:
+    """A CSAF statement carries the document's times. The grid hands them back as the instants it holds, not as the
+    text that was sent; that is not a change (VM-26)."""
+    first = _csaf_land(csaf_grid)
+    assert first.vex_current == 3 and first.vex_unchanged == 0
+    second = _csaf_land(csaf_grid)
+    assert second.batches == [], [sorted(claim.key for claim in claims) for _label, claims in second.batches]
+    assert (second.vex_current, second.vex_unchanged) == (0, 3)
+
+
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-csaf-vex-7")
+def test_a_csaf_claim_the_document_takes_back_is_withdrawn_on_the_grid(csaf_grid) -> None:
+    """The withdrawal re-sends the claim as the grid holds it, times included, and the grid accepts it (VM-26)."""
+    from tap_grid.registry import get_model_class
+
+    from . import test_vuln_mosaic_csaf as c
+
+    _csaf_land(csaf_grid)
+
+    def drop_one_status(data: dict) -> None:
+        status = data["vulnerabilities"][0]["product_status"]
+        name = sorted(status)[0]
+        status[name] = status[name][1:] if len(status[name]) > 1 else status.pop(name) and []
+        for empty in [k for k, v in status.items() if not v]:
+            del status[empty]
+
+    feed = c._settings().sources["csaf_vex"].feeds[0]
+    with c._store(csaf_grid) as store, store.transaction():
+        store.put(c.source.record_id(feed, c.CVE), c.source.PUBLISHED, "2026-12-12T10:00:00Z", c.mutate(drop_one_status))
+    after = _csaf_land(csaf_grid)
+    assert after.vex_withdrawn == 1
+    statement = get_model_class(vex.STATEMENT_TYPE).objects.live()
+    assert (statement.filter(state="current").count(), statement.filter(state="withdrawn").count()) == (2, 1)
+
+
 # -- the unchanged test itself, for the kinds the grid tests above do not reach -----------------------------------
 
 
@@ -284,6 +352,22 @@ def test_a_refusal_that_names_no_record_is_not_split(home, monkeypatch) -> None:
     assert ("statements", "failed") in _scopes(sealed)
     codes = [m["message_code"] for m in _entries(sealed.report)]
     assert codes.count("STATEMENTS_DOCUMENT_REFUSED") == 1 and "STATEMENTS_CLAIMS_REFUSED" not in codes
+
+
+@pytest.mark.spec("req-vuln-mosaic-ratings-7")
+def test_a_time_is_compared_as_an_instant_however_it_is_spelt() -> None:
+    from datetime import UTC, datetime
+
+    held = datetime(2024, 6, 26, tzinfo=UTC)
+    assert vex_delta.same_instant(held, "2024-06-26T00:00:00Z")
+    assert vex_delta.same_instant("2024-06-26T00:00:00+00:00", "2024-06-26T00:00:00Z")
+    assert vex_delta.same_instant("2024-06-26T02:00:00+02:00", "2024-06-26T00:00:00.000Z")
+    assert vex_delta.same_instant(None, None)
+    assert not vex_delta.same_instant(held, "2024-06-26T00:00:01Z")
+    assert not vex_delta.same_instant(held, None) and not vex_delta.same_instant(None, "2024-06-26T00:00:00Z")
+    assert not vex_delta.same_instant("2024-06-26T00:00:00", "2024-06-26T00:00:00Z"), "no offset is not UTC"
+    assert not vex_delta.same_instant("2024-06-26T00:00:00", "2024-06-26T00:00:00.000"), "no offset names no instant"
+    assert vex_delta.same_instant("2024-06-26T00:00:00", "2024-06-26T00:00:00")
 
 
 @pytest.mark.spec("req-vuln-mosaic-ratings-5")

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
@@ -135,6 +136,12 @@ def _stall(got: list[Any], after: str, read: int, what: str) -> str:
     return f"the read of the current {what} stopped advancing after {read} (a full page ended at {str(last)[:120]!r}, not past {after[:120]!r})"
 
 
+def _as_sent(row: dict[str, Any]) -> dict[str, Any]:
+    """The row with each time as text. The grid hands a time back as the instant it holds, and a row is sent again
+    as it was read when its claim is withdrawn: an instant that is not text is refused (VM-26)."""
+    return {name: value.isoformat() if isinstance(value, datetime) else value for name, value in row.items()}
+
+
 def read_current(
     execute: Execute | None, keep: Callable[[str], bool], page: int = 500, stalled: Stalled | None = None
 ) -> list[dict[str, Any]]:
@@ -152,7 +159,7 @@ def read_current(
         got = execute(_statements_query(page), {"source": PRODUCER, "state": CURRENT, "after": after}).get("rows") or []
         batch = _past(got, after)
         read += len(batch)  # rows past the cursor: a repeated page is not counted as read again
-        rows.extend(r for r in batch if keep(r["source_key"]))
+        rows.extend(_as_sent(r) for r in batch if keep(r["source_key"]))
         if len(got) < page:
             return rows  # a short page is the end
         if not batch or not isinstance(got[-1], dict) or got[-1].get("source_key") != batch[-1]["source_key"]:
