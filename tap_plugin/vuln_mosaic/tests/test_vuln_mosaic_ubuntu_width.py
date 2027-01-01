@@ -124,6 +124,31 @@ def test_a_run_with_files_to_ask_for_and_no_number_fails_the_source_and_asks_not
     assert nothing_to_ask.ok, "with no grid CVE there is nothing to fetch, so nothing to refuse"
 
 
+def test_a_run_in_which_no_file_is_due_needs_no_number(home, clock) -> None:  # type: ignore[no-untyped-def]
+    tracker = Tracker()
+    first, _ = run(home, clock, tracker, 2, ids=IDS[:2])
+    assert first.ok and first.counts["published"] == 2
+    asked = list(tracker.files)
+    fresh, _ = run(home, clock, tracker, None, ids=IDS[:2])
+    assert fresh.ok and fresh.counts["unchanged"] == 2 and tracker.files == asked, "both held files are fresh: nothing is asked, nothing refused"
+
+
+def test_an_earlier_cves_answer_is_applied_even_when_it_arrives_after_a_later_refusal(home, clock) -> None:  # type: ignore[no-untyped-def]
+    refused = threading.Event()
+
+    def on_file(cve_id: str) -> None:
+        if cve_id == IDS[0]:
+            assert refused.wait(WAIT), "the first CVE's file is held until the second has been refused"
+        elif cve_id == IDS[1]:
+            refused.set()
+
+    tracker = Tracker(answers={IDS[1]: 429}, on_file=on_file)
+    out, _ = run(home, clock, tracker, 2)
+    assert not out.ok and out.counts["published"] == 1, "what is applied goes by CVE order, never by which answer came first"
+    with RecordStore.open_writer(home, source.SOURCE) as store:
+        assert store.get(IDS[0]) is not None and all(store.get(cve_id) is None for cve_id in IDS[1:])
+
+
 def test_the_run_configuration_may_state_it_and_need_not(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     from tap_plugin.vuln_mosaic.collectors.refresh.collector import VulnMosaicRefreshCollector as cls
 

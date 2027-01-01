@@ -18,9 +18,11 @@ request, and ``If-Modified-Since`` answers 200), so they are read in full, once 
 
 A held file is read again only once its last check is older than ``max_age_days``. Files are asked for N at a time,
 N being the run configuration's ``ubuntu_cve_tracker_max_concurrent_requests`` (George, Q485, 2026-12-31): nothing
-defaults it, and a run that has files to ask for and no N fails this source. Results are applied in CVE order on the
-run's own thread, whatever finishes first. There is no pacing (George, Q366a), and a 403 or 429 stops the source for
-the run: no further file is started, and files already in flight are counted and not applied. A file that cannot be read whole is
+defaults it, and a run that has a file due and no N fails this source (a run with nothing due asks nothing, and
+needs no N). Results are applied in CVE order on the run's own thread, whatever finishes first. There is no pacing
+(George, Q366a), and a 403 or 429 stops the source for the run: no further file is started; the answers for CVEs
+ordered before the refused one are applied, as they were one at a time; files in flight for CVEs ordered after it
+finish and are counted, and are not applied. A file that cannot be read whole is
 quarantined and the held copy kept. Off by default; the tracker states no rate limit and no data licence
 (Q366d: local use, recorded in the spec).
 """
@@ -73,6 +75,10 @@ _SITE_WIDTH_UNDECLARED = "2c6a"
 
 class Refused(Exception):
     """The tracker refused (403/429): stop the source for this run."""
+
+
+class WidthUndeclared(RuntimeError):
+    """A file is due and the run gave no ubuntu_cve_tracker_max_concurrent_requests: the source refuses to pick one."""
 
 
 def path_key(cve_id: str) -> str:
@@ -221,18 +227,6 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
     ctx.progress.set(f"{SOURCE}.grid_ids", len(ids))
     ctx.progress.info(_SITE_START, "UBUNTU_TRACKER_READING", f"{SOURCE}: {len(ids)} grid CVE(s) to check, one file each.", {"grid_ids": len(ids)})
     width = ctx.ubuntu_max_concurrent_requests
-    if ids and (width is None or width < 1):
-        # Nothing picks a number for the operator (George, Q485): the source fails, and says what to declare.
-        outcome.ok, outcome.error = False, (
-            "ubuntu_cve_tracker_max_concurrent_requests is not set: declare it in the run configuration (an integer, "
-            "1 or more: how many tracker files are fetched at once); nothing was fetched"
-        )
-        ctx.progress.warn(_SITE_WIDTH_UNDECLARED, "UBUNTU_TRACKER_WIDTH_UNDECLARED", f"{SOURCE}: {outcome.error}", {"grid_ids": len(ids)})
-        outcome.counts.update(counts, grid_ids=len(ids))
-        outcome.facts = store.facts()
-        outcome.source_version = outcome.facts.source_version
-        outcome.stale = is_stale(outcome.facts.checked_at, cfg.max_age_days, ctx.now())
-        return outcome
     fetcher = ctx.fetcher_factory(HOSTS)
     refused: str | None = None
     answers: Counter[str] = Counter()  # how each per-file request ended: "ok", "404", or the failing HTTP status
@@ -252,6 +246,12 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
                 continue
             if not asked:
                 at = cve_id
+                if width is None or width < 1:
+                    # The first file that is due, and no number to ask with: nothing picks one (George, Q485).
+                    raise WidthUndeclared(
+                        "ubuntu_cve_tracker_max_concurrent_requests is not set: declare it in the run configuration (an "
+                        "integer, 1 or more: how many tracker files are fetched at once); nothing was fetched"
+                    )
                 asked, listings = True, read_listings(ctx, fetcher)
             if listings is None or cve_id in listings or (held is not None and held.state == PUBLISHED):
                 # Unlisted but held: the listing alone withdraws nothing, the files are asked for.
@@ -292,6 +292,9 @@ def refresh(ctx: RunContext, store: RecordStore) -> SourceOutcome:
         except Refused as exc:
             refused = str(exc)
             ctx.progress.warn(_SITE_REFUSED, "UBUNTU_TRACKER_REFUSED", refused, {"cve": at})
+        except WidthUndeclared as exc:
+            refused = str(exc)  # like a refusal, the source stops here and says why; no request was made
+            ctx.progress.warn(_SITE_WIDTH_UNDECLARED, "UBUNTU_TRACKER_WIDTH_UNDECLARED", f"{SOURCE}: {refused}", {"cve": at})
     finally:
         try:
             for waiting in window:  # in flight when the source stopped: finished, counted, never applied
