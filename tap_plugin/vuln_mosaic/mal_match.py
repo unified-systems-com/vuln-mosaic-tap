@@ -28,7 +28,7 @@ import re
 import uuid
 import zipfile
 from datetime import datetime
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Collection, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -94,8 +94,11 @@ class Record:
     name: str  # normalised
     versions: frozenset[str]
     every_version: bool
-    evaluable: bool  # False: a range other than "every version" and no list of versions
-    ranged: bool = False  # True: it gives a range other than "every version", which this stage does not read
+    evaluable: bool  # whether it can match at all: it is "every version" or lists versions
+    #: True when it does not say for certain which versions it names: it gives a range other than "every version",
+    #: which this stage does not read, or it gives no version and no range at all. Such a record opens a finding
+    #: for a version it lists and closes none while the package is on the grid.
+    uncertain: bool = False
     summary: str | None = None
     details: str | None = None
     published: str | None = None
@@ -129,6 +132,9 @@ def readable(document: object) -> bool:
         versions = entry.get("versions")
         if versions is not None and not (isinstance(versions, list) and all(isinstance(v, str) for v in versions)):
             return False
+        ranges = entry.get("ranges")
+        if ranges is not None and not (isinstance(ranges, list) and all(isinstance(r, dict) for r in ranges)):
+            return False  # a range container of another shape is not "no range"
     return True
 
 
@@ -152,8 +158,8 @@ def records_of(document: object, osv_ecosystem: str) -> list[Record]:
         every = _every_version(ranges)
         found.append(
             Record(
-                mal_id, ecosystem, normal(package["name"]), versions, every, evaluable=every or bool(versions) or not ranges,
-                ranged=bool(ranges) and not every,
+                mal_id, ecosystem, normal(package["name"]), versions, every, evaluable=every or bool(versions),
+                uncertain=not every and (bool(ranges) or not versions),
                 summary=document.get("summary") if isinstance(document.get("summary"), str) else None,
                 details=document.get("details") if isinstance(document.get("details"), str) else None,
                 published=document.get("published") if isinstance(document.get("published"), str) else None,
@@ -175,17 +181,21 @@ class Held:
     versions: dict[str, str] = field(default_factory=dict)  # ecosystem -> its copy's source version
 
 
-def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
+def read_held(home: Path, wanted: Mapping[str, set[str]], listed: Collection[str]) -> Held:
     """The ``MAL-`` records of the held OSV copies that name a wanted package: ``wanted`` maps a computing_core
     ecosystem to the normalised names installed. Every ``MAL-`` member of a listed ecosystem's zip is read and only
     the ones naming a wanted package are kept, so memory holds the matches. An ecosystem with installed packages
-    and no held copy is ``not_held``; a held copy that cannot be opened, or with a member that cannot be read, is
+    and no held copy is ``not_held``, and so is one the run's osv source is not on for (``listed`` names the OSV
+    ecosystems it is on for): a copy left on disk by an earlier configuration is not refreshed, so it is not read; a held copy that cannot be opened, or with a member that cannot be read, is
     ``unread``."""
     out = Held()
     for osv_ecosystem, (ecosystem, _normal) in sorted(ECOSYSTEMS.items()):
         names = wanted.get(ecosystem)
         if not names:
             out.read.add(ecosystem)  # no such package is installed: nothing of this ecosystem can match
+            continue
+        if osv_ecosystem not in listed:
+            out.not_held.add(ecosystem)  # the osv source is off, or does not list it: a stale copy is never matched
             continue
         try:
             if files.current_build(home, f"osv/{osv_ecosystem}") is None:
@@ -375,10 +385,9 @@ def plan(
             continue
         out.packages += 1
         for record in by_name.get((package["ecosystem"], normal[package["ecosystem"]](package["name"])), []):
-            if not record.evaluable:
-                skipped.add(f"{record.mal_id} {package['name']}")
-                continue
             if not record.matches(package["version"]):
+                if record.uncertain:  # not a match by its list, and not known to be none: counted and named
+                    skipped.add(f"{record.mal_id} {package['name']}")
                 continue
             key = finding_key(record.mal_id, package)
             if len(key) > MAX_KEY:
@@ -420,7 +429,7 @@ def plan(
     # A record with a range this stage does not read says nothing certain about a version it does not list, so it
     # closes no finding whose package is still on the grid. A package that is gone is known: its finding closes.
     out.empty = {ecosystem: 0 for ecosystem in sorted(held.empty)}
-    unevaluated = {(r.mal_id, r.ecosystem, r.name) for r in held.records if r.ranged}
+    unevaluated = {(r.mal_id, r.ecosystem, r.name) for r in held.records if r.uncertain}
     present = {(p["ecosystem"], p.get("distro"), p["name"], p["version"]) for p in packages}
     for key, before in sorted(findings.items()):
         if key in seen or before.get("status") != OPEN:
@@ -446,9 +455,9 @@ def plan(
     return out
 
 
-def plan_from_grid(execute: Execute | None, home: Path, *, now: str, run_key: str | None = None) -> Plan:
-    """The whole plan from the grid and the held copies. Raises when the grid cannot be read; the caller then
-    writes nothing."""
+def plan_from_grid(execute: Execute | None, home: Path, *, now: str, listed: Collection[str], run_key: str | None = None) -> Plan:
+    """The whole plan from the grid and the held copies of the OSV ecosystems the run's osv source is on for
+    (``listed``). Raises when the grid cannot be read; the caller then writes nothing."""
     if execute is None:
         from tap_grid.gryphon import execute_gryphon_raw as execute  # late: the refresh core stays Django-free
     packages = [p for p in read_packages(execute) if p.get("distro") == NO_DISTRO]
@@ -456,7 +465,7 @@ def plan_from_grid(execute: Execute | None, home: Path, *, now: str, run_key: st
     wanted: dict[str, set[str]] = {}
     for package in packages:
         wanted.setdefault(package["ecosystem"], set()).add(normal[package["ecosystem"]](package["name"]))
-    held = read_held(home, wanted)
+    held = read_held(home, wanted, listed)
     stated = ", ".join(f"{ecosystem}={version}" for ecosystem, version in sorted(held.versions.items()))
     return plan(
         packages, held, read_findings(execute), read_vulnerabilities(execute), now=now, run_key=run_key or str(uuid.uuid4()),
