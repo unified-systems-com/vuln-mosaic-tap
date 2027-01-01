@@ -612,7 +612,7 @@ def _add_source_links(settings: Settings, execute: Execute, out: EnrichResult, p
 
 def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, out: EnrichResult, progress: Progress) -> None:
     """The other half of the opt-in package matching (req-vuln-mosaic-mal-match): one scan run, with a finding for
-    each installed package a held malicious-package record names. A grid read that fails writes nothing and fails
+    each package on the grid a held malicious-package record names. A grid read that fails writes nothing and fails
     the scope; a held copy that was not read in full closes nothing and leaves the scope partial; an ecosystem
     with no held copy is warned of and is not a failure."""
     if not settings.grid.package_matching:
@@ -621,7 +621,7 @@ def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, ou
 
     from tap_plugin.vuln_mosaic import mal_match
 
-    progress.begin(MALICIOUS_PACKAGES, "Comparing installed packages with the held malicious-package records.")
+    progress.begin(MALICIOUS_PACKAGES, "Comparing the packages on the grid with the held malicious-package records.")
     try:
         osv = settings.sources["osv"]
         plan = mal_match.plan_from_grid(
