@@ -154,7 +154,8 @@ def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
     """The ``MAL-`` records of the held OSV copies that name a wanted package: ``wanted`` maps a computing_core
     ecosystem to the normalised names installed. Every ``MAL-`` member of a listed ecosystem's zip is read and only
     the ones naming a wanted package are kept, so memory holds the matches. An ecosystem with installed packages
-    and no held copy is ``not_held``; a held copy with a member that cannot be read is ``unread``."""
+    and no held copy is ``not_held``; a held copy that cannot be opened, or with a member that cannot be read, is
+    ``unread``."""
     out = Held()
     for osv_ecosystem, (ecosystem, _normal) in sorted(ECOSYSTEMS.items()):
         names = wanted.get(ecosystem)
@@ -162,9 +163,12 @@ def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
             out.read.add(ecosystem)  # no such package is installed: nothing of this ecosystem can match
             continue
         try:
+            if files.current_build(home, f"osv/{osv_ecosystem}") is None:
+                out.not_held.add(ecosystem)  # the operator holds no copy of it: not a failure, and said
+                continue
             handle = files.open_current(home, f"osv/{osv_ecosystem}", "all.zip")
-        except (FileNotFoundError, ValueError, OSError):
-            out.not_held.add(ecosystem)  # the operator holds no copy of it: not a failure, and said
+        except (ValueError, OSError) as exc:  # a copy is held and cannot be opened: a failure, never "not held"
+            out.unread[ecosystem] = f"the copy could not be opened: {type(exc).__name__}"
             continue
         broken = 0
         with handle:

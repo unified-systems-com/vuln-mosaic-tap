@@ -213,6 +213,20 @@ class TestHeld:
         assert "pypi" not in got.read and [r.mal_id for r in got.records] == [MAL]
 
 
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+    def test_a_held_copy_that_cannot_be_opened_is_unread_never_not_held(self, home, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        from tap_plugin.vuln_mosaic import files
+
+        hold(home, "PyPI", {f"{MAL}.json": mal_record()})
+
+        def denied(*_a: object, **_k: object) -> None:
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(files, "open_current", denied)
+        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}})
+        assert got.unread == {"pypi": "the copy could not be opened: PermissionError"} and got.not_held == set() and "pypi" not in got.read
+
+
 # -- on a real grid ----------------------------------------------------------------------------------------------
 
 real_grid = pytest.mark.django_db(transaction=True, databases=["default", "search_readonly"])
