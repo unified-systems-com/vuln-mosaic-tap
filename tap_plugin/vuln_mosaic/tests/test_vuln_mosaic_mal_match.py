@@ -200,6 +200,22 @@ class TestPlan:
         assert record.matches("1.0.0") and record.ecosystem == "pypi"
         assert mal_match.records_of(mal_record(affected=[{"package": {"ecosystem": "PyPIx", "name": "evil-pkg"}, "versions": ["1.0.0"]}]), "PyPI") == []
 
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+    def test_a_finding_whose_package_is_gone_closes_whatever_the_copy_says(self) -> None:
+        gone = mal_match.finding_key(MAL, package("evil-pkg", "1.0.0"))
+        there = mal_match.finding_key(MAL, package("evil-pkg", "2.0.0"))
+        findings = {key: {"source_key": key, "status": "open"} for key in (gone, there)}
+        for copy in (held(read=False), held(read=False, held_copy=False)):  # a copy that could not be read; no copy to read
+            plan = _plan([package("evil-pkg", "2.0.0")], copy, findings, {MAL})
+            assert (plan.withdrawn, plan.not_closed) == (1, 1), "the package that is gone closes; the one still there does not"
+            (closed,) = _by_type(plan)[mal_match.FINDING_TYPE]
+            assert (closed["source_key"], closed["status"]) == (gone, "withdrawn")
+
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+    def test_a_withdrawn_record_may_name_no_package_and_is_still_read(self) -> None:
+        assert mal_match.readable({"id": MAL, "withdrawn": "2026-01-01T00:00:00Z"})
+        assert not mal_match.readable({"id": MAL}) and not mal_match.readable({"id": MAL, "affected": []})
+
     @pytest.mark.spec("req-vuln-mosaic-mal-match-4")
     def test_a_record_that_gives_no_version_and_no_range_closes_nothing(self) -> None:
         key = mal_match.finding_key(MAL, package("evil-pkg", "1.5"))
@@ -258,6 +274,7 @@ class TestHeld:
         "{}", "[]", '{"id": "CVE-2024-1"}', '{"id": "MAL-2023-2", "affected": 42}', '{"id": "MAL-2023-2", "affected": ["x"]}',
         '{"id": "MAL-2023-2", "affected": [{"versions": ["1"]}]}', '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI"}}]}',
         '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "versions": [1]}]}',
+        '{"id": "MAL-2023-2"}', '{"id": "MAL-2023-2", "affected": []}', '{"id": "MAL-2023-2", "affected": null, "withdrawn": ""}',
         '{"id": "MAL-2023-2", "withdrawn": 42}',
         '{"id": "MAL-2023-2", "affected": [], "withdrawn": 42}',
         '{"id": "MAL-2023-2", "affected": [], "withdrawn": true}',
@@ -416,6 +433,17 @@ def test_matching_on_with_the_grid_read_or_write_off_is_refused() -> None:
     assert grid_problem(on) is None and grid_problem({**GRID_ON, "grid_enrich_enabled": False}) is None
     assert "grid_package_matching_enabled is true while" in grid_problem({**on, "grid_enrich_enabled": False})
     assert "grid_package_matching_enabled is true while" in grid_problem({**on, "grid_enabled": False, "grid_enrich_enabled": False})
+
+
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-mal-match-2")
+def test_a_record_with_no_details_and_no_summary_still_lands_and_withdraws(home) -> None:  # type: ignore[no-untyped-def]
+    bare = {"id": MAL, "affected": [{"package": {"ecosystem": "PyPI", "name": "evil-pkg"}, "versions": ["1.0.0"]}]}
+    hold(home, "PyPI", {f"{MAL}.json": bare})
+    _installed("evil-pkg", "1.0.0")
+    assert _run(home, NOW).opened == 1 and [v[0] for v in _findings().values()] == ["open"]
+    hold(home, "PyPI", {"MAL-2023-9.json": mal_record("MAL-2023-9", affected=[{"package": {"ecosystem": "PyPI", "name": "other"}, "versions": ["1"]}])}, build="20261021T000000")
+    assert _run(home, LATER).withdrawn == 1 and [v[0] for v in _findings().values()] == ["withdrawn"]
 
 
 def test_a_key_that_is_not_this_scanners_is_never_read_as_one() -> None:
