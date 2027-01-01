@@ -120,13 +120,13 @@ def readable(document: object) -> bool:
     ecosystem's findings are not closed on the strength of it."""
     if not isinstance(document, dict) or not isinstance(document.get("id"), str) or not MAL_ID_RE.fullmatch(document["id"]):
         return False
+    if document.get("withdrawn") is not None and not isinstance(document["withdrawn"], str):
+        return False  # a withdrawn record matches nothing, so what says it is withdrawn has to be the time OSV gives
     affected = document.get("affected")
     if affected is None:
         return True
     if not isinstance(affected, list):
         return False
-    if document.get("withdrawn") is not None and not isinstance(document["withdrawn"], str):
-        return False  # a withdrawn record matches nothing, so what says it is withdrawn has to be the time OSV gives
     for entry in affected:
         package = entry.get("package") if isinstance(entry, dict) else None
         if not isinstance(package, dict) or not isinstance(package.get("ecosystem"), str) or not isinstance(package.get("name"), str):
@@ -152,7 +152,9 @@ def records_of(document: object, osv_ecosystem: str) -> list[Record]:
     found: list[Record] = []
     for affected in document.get("affected") or []:
         package = affected.get("package") if isinstance(affected, dict) else None
-        if not isinstance(package, dict) or package.get("ecosystem") != osv_ecosystem or not isinstance(package.get("name"), str):
+        if not isinstance(package, dict) or not isinstance(package.get("ecosystem"), str) or not isinstance(package.get("name"), str):
+            continue
+        if package["ecosystem"].split(":", 1)[0] != osv_ecosystem:  # OSV allows a qualifier after a colon
             continue
         listed = affected.get("versions")
         versions = frozenset(v for v in listed if isinstance(v, str)) if isinstance(listed, list) else frozenset()
