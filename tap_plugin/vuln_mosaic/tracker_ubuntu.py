@@ -37,6 +37,12 @@ _TAGS_PKG = re.compile(r"^Tags_[^\s:]+:")
 #: Any line shaped like a status row, wherever it sits: ``<release>_<package>: <status word>``, indented or not.
 _STATUS_SHAPED = re.compile(r"^\s*\S+_\S+:\s*(" + "|".join(re.escape(s) for s in sorted(STATUSES)) + r")(?:\s|\(|$)")
 
+#: A line keyed like a status row, whatever follows the colon: ``<release>_<package>:``. A release key starts with
+#: a lower-case letter (``jammy``, ``esm-infra/focal``, ``upstream``); the tracker's headers start with a capital,
+#: and ``Priority_``, ``Tags_`` and ``Patches_`` are read before this. Outside a block such a line is a status row
+#: or the file is refused: one with an unknown or missing word is not skipped (review round 1 on PR 179).
+_ROW_KEYED = re.compile(r"^[a-z][^\s_:]*_[^\s:]+:")
+
 @dataclass(frozen=True)
 class Row:
     """One package on one release, as the tracker states it."""
@@ -93,7 +99,7 @@ def parse_uct(raw: bytes, cve_id: str) -> UctRecord:
         if _TAGS_PKG.match(line):
             continue
         if package is None:
-            if not _STATUS_SHAPED.match(line):
+            if not _ROW_KEYED.match(line):
                 continue  # another header (References:, Notes:, CVSS: ...): not ours to read
             # A status row outside a Patches_ block: the tracker's older files have no such block, and a blank
             # line ends one. The row names its own release and package, so it is read as it states (VM-27).
