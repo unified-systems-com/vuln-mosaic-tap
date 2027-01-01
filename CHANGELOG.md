@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.2...v0.16.3) (2027-01-01)
+
+
+### Bug Fixes
+
+* an Ubuntu tracker status line outside a Patches_ block is read as it states ([e25b826](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/e25b826716e069aecd94b896289e0e18b5b7c211))
+
 ## [0.16.2](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.1...v0.16.2) (2027-01-01)
 
 
