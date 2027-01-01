@@ -10,6 +10,8 @@ import pytest
 from tap_plugin.vuln_mosaic import source_links, vex_delta
 from tap_plugin.vuln_mosaic.settings import parse_settings
 
+from tap_cares.run_report import RunReport
+
 C = "computing_core__"
 VERSION = "8.7p1-8.amzn2023.0.4"
 
@@ -257,6 +259,43 @@ def test_nothing_is_written_on_a_guess() -> None:
     plan = _run([OPENSSH])
     assert (plan.candidates, plan.already_linked, plan.no_release, plan.links) == (5, 1, 4, 0)
     assert _derives() == {"openssh": [f"openssh-from-sbom {VERSION}"]}
+    assert plan.no_release_causes == {"unlisted": 1, "no_operating_system": 1, "two_releases": 1, "no_host": 1}
+    assert plan.unlisted_systems == {"ubuntu 24.04": 1}
+
+
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-source-links-3")
+def test_the_packages_with_no_release_are_reported_by_cause_and_by_unlisted_operating_system() -> None:
+    """One info message says why, so a release that is only spelled another way can be seen. A package is counted
+    once, under the most telling cause over its hosts, and once under each unlisted operating system they run."""
+    from tap_grid.gryphon import execute_gryphon_raw
+
+    e = Estate()
+    e.package("openssh-clients", e.host(("amzn", "2023.6")), e.host(("amzn", "2023.6")), e.host(("ubuntu", "24.04")), e.host())
+    e.package("openssh-server", e.host(("amzn", "2023.6")), version="1")
+    e.package("openssh-server", e.host(("amzn", "2023"), ("rhel", "9")), version="2")
+    e.package("openssh-server", e.host(("amzn", "2023")), e.host(), version="3")
+    report = RunReport()
+    out, progress = _stage(parse_settings(ON), [OPENSSH], execute_gryphon_raw, report)
+    assert (progress.counts["source_links.no_release"], progress.counts["source_links.links"]) == (3, 1)
+    assert [progress.counts[f"source_links.no_release.{cause}"] for cause in source_links.CAUSES] == [3, 0, 0, 0]
+    (entry,) = [m for m in report.entries("info") if m["message_code"] == "SOURCE_LINKS_NO_RELEASE"]
+    assert entry["message"].startswith("package matching: 3 of 4 named package(s) have no host on a listed release: 3 on an operating system that is not listed, 0 on")
+    assert entry["message"].endswith("Operating systems not listed (os_id version_id: number of packages): amzn 2023.6: 2; rhel 9: 1; ubuntu 24.04: 1")
+    assert entry["message_data"]["unlisted_systems"] == {"amzn 2023.6": 2, "rhel 9": 1, "ubuntu 24.04": 1}
+    assert not out.problems, "it is information: nothing is wrong with the run"
+
+
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-source-links-3")
+def test_with_every_named_package_on_a_listed_release_no_such_message_is_written() -> None:
+    from tap_grid.gryphon import execute_gryphon_raw
+
+    e = Estate()
+    e.package("openssh-clients", e.host(("amzn", "2023")))
+    report = RunReport()
+    _, progress = _stage(parse_settings(ON), [OPENSSH], execute_gryphon_raw, report)
+    assert progress.counts["source_links.no_release"] == 0 and not [m for m in report.entries("info") if m["message_code"] == "SOURCE_LINKS_NO_RELEASE"]
 
 
 @real_grid
@@ -310,12 +349,12 @@ def test_a_grid_that_cannot_be_read_raises_and_plans_nothing() -> None:
 # -- in the grid write --------------------------------------------------------------------------------------------
 
 
-def _stage(settings: Any, statements: list[dict[str, Any]] | None, execute: Any) -> tuple[Any, Any]:
+def _stage(settings: Any, statements: list[dict[str, Any]] | None, execute: Any, report: Any = None) -> tuple[Any, Any]:
     from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
     from tap_plugin.vuln_mosaic.outcome import EnrichResult
     from tap_plugin.vuln_mosaic.progress import Progress
 
-    out, progress = EnrichResult(), Progress()
+    out, progress = EnrichResult(), Progress(report)
     out.csaf_statements = statements
     gridwrite._add_source_links(settings, execute, out, progress)
     return out, progress

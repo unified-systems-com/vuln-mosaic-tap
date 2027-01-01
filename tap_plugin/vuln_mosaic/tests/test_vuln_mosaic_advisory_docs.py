@@ -222,7 +222,7 @@ class TestSource:
             for bad in (500, (b'"2026/cve-2026-0001.json","2026-01-01T00:00:00Z"\n', {})):
                 out = source.refresh(ctx(home, clock, FakeOpener(routes(**{ADVISORY_DIR + "changes.csv": bad}))), store)
                 assert out.ok and out.incomplete and out.counts["advisory_lists_failed"] == 1
-                assert store.get(f"advisory:amazon/{ALAS}").raw == advisory() and out.items_failed == ["amazon: advisory list"]
+                assert store.get(f"advisory:amazon/{ALAS}").raw == advisory() and out.items_failed == [ALAS], "each advisory asked for is named"
 
     def test_a_listed_document_not_served_leaves_the_source_incomplete_and_the_held_copy_is_kept(self, home, clock) -> None:
         with store_of(home) as store:
@@ -328,6 +328,13 @@ class TestResolution:
         assert found.record(ALAS) is None and found.cves(ALAS) == () and found.unreadable >= 1
         assert facts_for(ALAS, home, precedence=ORDER, advisories=found).unresolved
 
+    def test_a_feed_that_no_longer_states_the_directory_does_not_use_a_copy_held_from_when_it_did(self, home) -> None:
+        hold_advisory(home)
+        without = AdvisoryIndex(home, settings(FEED))
+        assert without.record(ALAS) is None and without.cves(ALAS) == ()
+        assert facts_for(ALAS, home, precedence=ORDER, advisories=without).unresolved, "as before the setting existed"
+        assert index(home).record(ALAS) is not None, "stated again, the held copy answers again"
+
     def test_a_source_that_is_off_is_not_read(self, home) -> None:
         hold_advisory(home)
         off = AdvisoryIndex(home, parse_settings({}))
@@ -349,6 +356,25 @@ def test_the_grid_write_gives_an_advisory_node_its_own_documents_facts(home) -> 
     assert "eid-2" not in grid.patches and (out.patched, out.failed, out.unresolved) == (1, 0, 1), "an id the publisher's list never gave stays reported"
     again = Grid([_row(1, ALAS, **patch)])
     assert write(again, home, on).patched == 0 and not again.batches, "a second run writes nothing"
+
+
+@pytest.mark.spec("req-vuln-mosaic-alias-6")
+def test_a_refresh_then_a_grid_write_resolve_an_advisory_none_of_whose_cves_is_on_the_grid(home, clock) -> None:
+    """The whole path for the ids a grid write reported run after run: the grid holds the advisory id and neither
+    of its CVEs, and no CVE document held names the advisory."""
+    on = {"sources": {"csaf_vex": {"enabled": True, "feeds": [WITH_ADVISORIES]}}}
+    before = Grid([_row(1, ALAS)])
+    assert write(before, home, on).unresolved == 1 and not before.batches, "before the refresh the id is in nothing held"
+    with store_of(home) as store:
+        out = source.refresh(ctx(home, clock, FakeOpener(routes()), ids=(ALAS,)), store)
+        assert out.ok and not out.incomplete and out.counts["advisories_published"] == 1
+        assert sorted(store.held_ids()) == [f"advisory:amazon/{ALAS}"], "no CVE document is held: neither CVE was asked for"
+    grid = Grid([_row(1, ALAS)])
+    written = write(grid, home, on)
+    assert (written.patched, written.unresolved, written.failed) == (1, 0, 0)
+    patch = grid.patches["eid-1"]
+    assert patch["aliases"] == ["CVE-2026-0001", "CVE-2026-0002"] and patch["description"] == "Two flaws in the example package."
+    assert "title" not in patch, "the publisher's title is the advisory id again, so none is written"
 
 
 @pytest.mark.spec("req-vuln-mosaic-alias-6")
@@ -378,3 +404,27 @@ def test_an_advisory_that_failed_one_run_is_fetched_again_the_next(home, clock, 
         out = source.refresh(ctx(home, clock, opener), store)
         assert URL in urls(opener) and out.ok and not out.incomplete and out.counts["advisories_published"] == 1
         assert store.get(f"advisory:amazon/{ALAS}").raw == advisory()
+
+
+@pytest.mark.spec("req-vuln-mosaic-alias-6")
+def test_each_feeds_list_read_message_counts_that_feed_alone(home, clock) -> None:
+    """Two feeds that both state an advisory directory, neither listing the id asked for: each says 0 of 1 listed.
+    The count on the outcome runs across feeds and must not be what a feed's own message subtracts."""
+    second_url = METADATA_URL.replace("/.well-known/", "/second/")
+    second_metadata = json.loads((CORPUS / "provider-metadata.json").read_bytes())
+    second_metadata["canonical_url"] = second_url
+    feeds = [WITH_ADVISORIES, {**WITH_ADVISORIES, "name": "amazon2", "provider_metadata_url": second_url}]
+    served = routes(**{
+        second_url: (json.dumps(second_metadata).encode(), {}),
+        ADVISORY_DIR + "changes.csv": (_changes(("2018/alas2-2018-996.json", "2018-04-20T00:00:00Z")), {}),
+    })  # fmt: skip
+    report = RunReport()
+    made = make_context(home, None, clock, parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": feeds}}}), fetcher_for(FakeOpener(served)))
+    made.grid_ids, made.csaf_max_concurrent_requests, made.progress = (ALAS,), 2, Progress(report)
+    with store_of(home) as store:
+        out = source.refresh(made, store)
+    assert out.ok, out.error
+    read = [e["message_data"] for e in report.entries("info") if e["message_code"] == "CSAF_ADVISORY_LIST_READ"]
+    assert [(d["feed"], d["grid_listed"], d["to_fetch"]) for d in read] == [("amazon", 0, 0), ("amazon2", 0, 0)]
+    assert all("0 of the grid's 1 advisory id(s)" in e["message"] for e in report.entries("info") if e["message_code"] == "CSAF_ADVISORY_LIST_READ")
+    assert out.counts["advisories_unlisted"] == 2, "the outcome's count is across feeds"

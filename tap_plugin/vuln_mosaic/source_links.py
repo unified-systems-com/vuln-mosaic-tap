@@ -66,6 +66,14 @@ FIRST_ID = "00000000-0000-0000-0000-000000000000"
 
 StreamBinary = tuple[str, str, str, str]  # (ecosystem, release, repository, binary package name)
 
+#: Why a package's hosts gave it no release, most telling first: a host runs an operating system that is not in
+#: ``RELEASE_TOKENS``; a host runs two listed releases; a host has no operating system on the grid; no host
+#: installs it. A package is counted under the first that holds for any of its hosts.
+UNLISTED, TWO_RELEASES, NO_OPERATING_SYSTEM, NO_HOST = "unlisted", "two_releases", "no_operating_system", "no_host"
+CAUSES = (UNLISTED, TWO_RELEASES, NO_OPERATING_SYSTEM, NO_HOST)
+#: A package's cause, and the unlisted ``(os_id, version_id)`` pairs its hosts run.
+Cause = tuple[str, frozenset[tuple[str, str]]]
+
 
 def repository_of(purl: object) -> str:
     """The purl's ``repository_id`` qualifier, else ``DEFAULT_REPOSITORY``."""
@@ -113,6 +121,9 @@ class Plan:
     candidates: int = 0  # installed packages a statement names, on any stream
     already_linked: int = 0  # they have a DERIVES_FROM_SOURCE_PACKAGE edge already
     no_release: int = 0  # no host that installs them runs a release in RELEASE_TOKENS
+    no_release_causes: dict[str, int] = field(default_factory=dict)  # the same packages by cause (``CAUSES``)
+    #: "<os_id> <version_id>" not in RELEASE_TOKENS -> how many packages with no release a host on it installs.
+    unlisted_systems: dict[str, int] = field(default_factory=dict)
     not_named_on_release: int = 0  # named on some stream, but on none their hosts run
     ambiguous: list[str] = field(default_factory=list)  # statements name two sources: "<name> <version>: a, b"
 
@@ -126,10 +137,13 @@ def plan(
     releases: Mapping[str, Iterable[str]],
     linked: Iterable[str],
     named: Mapping[StreamBinary, set[str]],
+    causes: Mapping[str, Cause] | None = None,
 ) -> Plan:
     """The links to write. ``packages``: installed package rows (``eid``, ``ecosystem``, ``distro``, ``name``,
     ``version``, ``purl``). ``releases``: each package id's release tokens, over the hosts that install it.
-    ``linked``: the ids of packages that already have a source edge."""
+    ``linked``: the ids of packages that already have a source edge. ``causes``: why a package with no token
+    has none, as ``read_release_causes`` gives it; the count of packages with no release is then also given by
+    cause, and counted by unlisted operating system. It changes what is reported, never what is linked."""
     out = Plan()
     has_edge = set(linked)
     names = {(ecosystem, binary) for ecosystem, _, _, binary in named}
@@ -145,6 +159,12 @@ def plan(
         tokens = set(releases.get(str(package.get("eid")), ()))
         if not tokens:
             out.no_release += 1
+            if causes is not None:
+                cause, systems = causes.get(str(package.get("eid")), (NO_HOST, frozenset()))
+                out.no_release_causes[cause] = out.no_release_causes.get(cause, 0) + 1
+                for os_id, version_id in systems:
+                    label = f"{os_id} {version_id}"
+                    out.unlisted_systems[label] = out.unlisted_systems.get(label, 0) + 1
             continue
         repository = repository_of(package.get("purl"))
         sources: set[str] = set()
@@ -227,9 +247,15 @@ def _batches(values: Iterable[str]) -> Iterable[tuple[str, dict[str, str]]]:
 
 
 def read_releases(execute: Execute, packages: Iterable[Mapping[str, Any]]) -> dict[str, set[str]]:
+    """Each package id's release tokens (``read_release_causes``, without the causes)."""
+    return read_release_causes(execute, packages)[0]
+
+
+def read_release_causes(execute: Execute, packages: Iterable[Mapping[str, Any]]) -> tuple[dict[str, set[str]], dict[str, Cause]]:
     """Each package id's release tokens: for every host that installs it, the token of the host's operating
     system, when the host runs operating systems of exactly one listed release. A host that runs none, an
-    unlisted one, or two releases gives no token.
+    unlisted one, or two releases gives no token. Beside them, for each package that got no token, why
+    (``CAUSES``) and the unlisted operating systems its hosts run.
 
     Two reads, each a traversal asked for a batch of ids by name, since a traversal takes no ORDER BY or LIMIT
     (unified-systems-com/tap#298): the hosts of the packages, by package id; their operating systems, by host id."""
@@ -254,7 +280,20 @@ def read_releases(execute: Execute, packages: Iterable[Mapping[str, Any]]) -> di
         tokens = {RELEASE_TOKENS[system] for system in found if system in RELEASE_TOKENS}
         if len(tokens) == 1 and all(system in RELEASE_TOKENS for system in found):
             token[host] = next(iter(tokens))
-    return {package: {token[h] for h in found if h in token} for package, found in hosts.items()}
+    releases = {package: {token[h] for h in found if h in token} for package, found in hosts.items()}
+    causes: dict[str, Cause] = {}
+    for package in wanted:
+        if releases.get(package):
+            continue
+        on = [systems.get(host, set()) for host in hosts.get(package, ())]
+        unlisted = frozenset(system for found in on for system in found if system not in RELEASE_TOKENS)
+        if unlisted:
+            causes[package] = (UNLISTED, unlisted)
+        elif any(found for found in on):  # every system is listed and the host still gave no token: two releases
+            causes[package] = (TWO_RELEASES, unlisted)
+        else:
+            causes[package] = (NO_OPERATING_SYSTEM if on else NO_HOST, unlisted)
+    return releases, causes
 
 
 def read_linked(execute: Execute, packages: Iterable[Mapping[str, Any]]) -> set[str]:
@@ -278,10 +317,12 @@ def plan_from_grid(execute: Execute | None, statements: Iterable[Mapping[str, An
     packages = read_packages(execute, {(ecosystem, binary) for ecosystem, _, _, binary in named})
     if not packages:
         return Plan()
-    return plan(packages, read_releases(execute, packages), read_linked(execute, packages), named)
+    releases, causes = read_release_causes(execute, packages)
+    return plan(packages, releases, read_linked(execute, packages), named, causes)
 
 
 __all__ = [
-    "DEFAULT_REPOSITORY", "KIND", "LABEL", "RELEASE_TOKENS", "Plan", "named_sources", "plan", "plan_from_grid",
-    "read_linked", "read_packages", "read_releases", "repository_of",
+    "CAUSES", "DEFAULT_REPOSITORY", "KIND", "LABEL", "NO_HOST", "NO_OPERATING_SYSTEM", "RELEASE_TOKENS", "TWO_RELEASES",
+    "UNLISTED", "Plan", "named_sources", "plan", "plan_from_grid", "read_linked", "read_packages", "read_release_causes",
+    "read_releases", "repository_of",
 ]
