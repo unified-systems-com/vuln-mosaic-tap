@@ -181,8 +181,8 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
             "description": "Optional; left out, it is off. On, a run also joins what this plugin holds to the packages "
             "installed on the grid. (1) For an installed package that a current fixed CSAF VEX statement names among its "
             "binary packages, it writes the source package node and the derives-from edge computing_core defines; this "
-            "part needs the csaf_vex source. (2) For an installed language package that a held OpenSSF malicious-package "
-            "record names, it writes a finding from this plugin's scanner, with one scan run per refresh; this part needs "
+            "part needs the csaf_vex source. (2) For a language package on the grid, whether or not a host installs it, "
+            "that a held OpenSSF malicious-package record names, it writes a finding from this plugin's scanner, with one scan run per refresh; this part needs "
             "the osv source with those ecosystems held. Needs the grid read and the grid write.",
         },
         "cvss_source_precedence": {

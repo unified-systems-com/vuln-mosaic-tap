@@ -251,6 +251,8 @@ class TestHeld:
         "{}", "[]", '{"id": "CVE-2024-1"}', '{"id": "MAL-2023-2", "affected": 42}', '{"id": "MAL-2023-2", "affected": ["x"]}',
         '{"id": "MAL-2023-2", "affected": [{"versions": ["1"]}]}', '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI"}}]}',
         '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "versions": [1]}]}',
+        '{"id": "MAL-2023-2", "affected": [], "withdrawn": 42}',
+        '{"id": "MAL-2023-2", "affected": [], "withdrawn": true}',
         '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "ranges": {}}]}',
         '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "ranges": ""}]}',
     ])
