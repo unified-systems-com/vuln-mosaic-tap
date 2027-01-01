@@ -352,7 +352,6 @@ def test_a_refusal_that_names_no_record_is_not_split(home, monkeypatch) -> None:
     assert codes.count("STATEMENTS_DOCUMENT_REFUSED") == 1 and "STATEMENTS_CLAIMS_REFUSED" not in codes
 
 
-@pytest.mark.spec("req-vuln-mosaic-ratings-5")
 @pytest.mark.spec("req-vuln-mosaic-ratings-7")
 def test_a_time_is_compared_as_an_instant_however_it_is_spelt() -> None:
     from datetime import UTC, datetime
@@ -365,8 +364,11 @@ def test_a_time_is_compared_as_an_instant_however_it_is_spelt() -> None:
     assert not vex_delta.same_instant(held, "2024-06-26T00:00:01Z")
     assert not vex_delta.same_instant(held, None) and not vex_delta.same_instant(None, "2024-06-26T00:00:00Z")
     assert not vex_delta.same_instant("2024-06-26T00:00:00", "2024-06-26T00:00:00Z"), "no offset is not UTC"
+    assert not vex_delta.same_instant("2024-06-26T00:00:00", "2024-06-26T00:00:00.000"), "no offset names no instant"
+    assert vex_delta.same_instant("2024-06-26T00:00:00", "2024-06-26T00:00:00")
 
 
+@pytest.mark.spec("req-vuln-mosaic-ratings-5")
 def test_csaf_claims_go_a_document_per_publisher() -> None:
     from tap_plugin.vuln_mosaic.collectors.refresh import gridwrite
 

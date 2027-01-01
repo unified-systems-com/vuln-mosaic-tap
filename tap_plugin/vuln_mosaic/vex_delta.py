@@ -164,10 +164,10 @@ def _instant(value: object) -> datetime | None:
 
 
 def same_instant(held: object, ours: object) -> bool:
-    """Equal as instants, however each is spelt. A value that is not a time, or a time with no offset beside one
-    with an offset, is equal only to itself."""
+    """Equal as instants, however each is spelt. A value that is not a time, or a time with no offset, names no
+    instant and is equal only to itself."""
     a, b = _instant(held), _instant(ours)
-    if a is None or b is None or (a.tzinfo is None) != (b.tzinfo is None):
+    if a is None or b is None or a.tzinfo is None or b.tzinfo is None:
         return held == ours
     return a == b
 
