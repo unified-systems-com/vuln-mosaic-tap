@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.5](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.4...v0.16.5) (2027-01-01)
+
+
+### Features
+
+* the Ubuntu tracker source fetches several files at once ([808a3c4](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/808a3c4111f1e3e41a31b76ee768adb40547148a))
+
 ## [0.16.4](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.3...v0.16.4) (2027-01-01)
 
 
