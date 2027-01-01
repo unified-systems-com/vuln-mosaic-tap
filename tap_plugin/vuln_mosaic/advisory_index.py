@@ -36,9 +36,10 @@ class AdvisoryIndex:
 
     def cves(self, advisory_id: str) -> tuple[str, ...]:
         """The CVE ids tied to ``advisory_id``: the ones its own held document names, or, with no such document,
-        the ones whose held CVE documents name it; ``()`` when nothing held names it."""
+        the ones whose held CVE documents name it; ``()`` when nothing held names it. A held own document is the
+        whole answer even when it names no CVE: the CVE documents are not asked as well (review round 1)."""
         own = self.record(advisory_id)
-        if own is not None and own.cve_ids:
+        if own is not None:
             return tuple(sorted(own.cve_ids))
         if self._index is None:
             self._index = self._build()

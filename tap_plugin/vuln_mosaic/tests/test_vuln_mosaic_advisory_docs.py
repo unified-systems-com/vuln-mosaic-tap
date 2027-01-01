@@ -24,7 +24,7 @@ from tap_plugin.vuln_mosaic.store import RecordStore
 from tap_cares.run_report import RunReport
 
 from .conftest import FakeOpener, fetcher_for, make_context
-from .test_vuln_mosaic_alias import ORDER, Grid, _row, hold_csaf, hold_epss, hold_kev, write
+from .test_vuln_mosaic_alias import ORDER, Grid, _row, csaf_doc, hold_csaf, hold_epss, hold_kev, write
 from .test_vuln_mosaic_csaf import AMAZON, CORPUS, FEED, METADATA_URL, VEX_DIR, _changes, sha
 
 ADVISORY_DIR = "https://alas.aws.amazon.com/data/csaf/v2/advisories/"
@@ -194,6 +194,14 @@ class TestSource:
             out = source.refresh(ctx(home, clock, opener, feed=FEED), store)
             assert out.ok and urls(opener) == [METADATA_URL, VEX_DIR + "changes.csv"] and store.held_ids() == set()
 
+    def test_a_feed_whose_own_list_cannot_be_read_is_skipped_whole_advisories_included(self, home, clock) -> None:
+        opener = FakeOpener(routes(**{VEX_DIR + "changes.csv": 500}))
+        with store_of(home) as store:
+            out = source.refresh(ctx(home, clock, opener), store)
+            assert not out.ok and out.counts["feeds_failed"] == 1 and ADVISORY_DIR + "changes.csv" not in urls(opener)
+            again = FakeOpener(routes())
+            assert source.refresh(ctx(home, clock, again), store).counts["advisories_published"] == 1, "read the next run"
+
     def test_with_no_advisory_id_on_the_grid_the_list_is_not_asked_for(self, home, clock) -> None:
         opener = FakeOpener(routes())
         with store_of(home) as store:
@@ -289,6 +297,16 @@ class TestResolution:
         hold_advisory(home, advisory(cves=()))
         facts = facts_for(ALAS, home, precedence=ORDER, advisories=index(home))
         assert not facts.unresolved and "aliases" not in facts.values and facts.values["description"]
+
+    def test_an_own_document_that_names_no_cve_is_the_whole_answer(self, home) -> None:
+        held = csaf_doc("CVE-2024-6387").replace(b"ALAS2023-2024-649", ALAS.encode())
+        hold_csaf(home, "CVE-2024-6387", raw={"CVE-2024-6387": held})
+        assert index(home).cves(ALAS) == ("CVE-2024-6387",), "with no own document, the CVE document that names it answers"
+        hold_advisory(home, advisory(cves=()))
+        found = index(home)
+        assert found.cves(ALAS) == () and enrich.alias_cves(ALAS, home, advisories=found) == ()
+        facts = facts_for(ALAS, home, precedence=ORDER, advisories=found)
+        assert not facts.unresolved and "aliases" not in facts.values
 
     def test_without_its_own_document_an_advisory_resolves_as_before(self, home) -> None:
         hold_csaf(home, "CVE-2024-6387")
