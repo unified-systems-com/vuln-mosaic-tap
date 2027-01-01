@@ -328,6 +328,13 @@ class TestResolution:
         assert found.record(ALAS) is None and found.cves(ALAS) == () and found.unreadable >= 1
         assert facts_for(ALAS, home, precedence=ORDER, advisories=found).unresolved
 
+    def test_a_feed_that_no_longer_states_the_directory_does_not_use_a_copy_held_from_when_it_did(self, home) -> None:
+        hold_advisory(home)
+        without = AdvisoryIndex(home, settings(FEED))
+        assert without.record(ALAS) is None and without.cves(ALAS) == ()
+        assert facts_for(ALAS, home, precedence=ORDER, advisories=without).unresolved, "as before the setting existed"
+        assert index(home).record(ALAS) is not None, "stated again, the held copy answers again"
+
     def test_a_source_that_is_off_is_not_read(self, home) -> None:
         hold_advisory(home)
         off = AdvisoryIndex(home, parse_settings({}))
