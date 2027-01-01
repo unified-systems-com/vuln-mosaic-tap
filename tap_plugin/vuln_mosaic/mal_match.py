@@ -170,6 +170,7 @@ class Held:
     read: set[str] = field(default_factory=set)  # computing_core ecosystems whose whole copy was read
     unread: dict[str, str] = field(default_factory=dict)  # ecosystem -> why its held copy was not read in full
     not_held: set[str] = field(default_factory=set)  # ecosystems with installed packages and no held copy
+    empty: set[str] = field(default_factory=set)  # ecosystems whose held copy has no MAL- member at all
     scanned: int = 0  # MAL members read
     versions: dict[str, str] = field(default_factory=dict)  # ecosystem -> its copy's source version
 
@@ -195,6 +196,7 @@ def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
             out.unread[ecosystem] = f"the copy could not be opened: {type(exc).__name__}"
             continue
         broken = 0
+        before = out.scanned
         with handle:
             try:
                 with zipfile.ZipFile(handle) as archive:
@@ -219,6 +221,8 @@ def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
                 continue
         if broken:
             out.unread[ecosystem] = f"{broken} record(s) in the copy could not be read"
+        elif out.scanned == before:
+            out.empty.add(ecosystem)  # "I see nothing" never proves "it is gone": an empty copy closes nothing
         else:
             out.read.add(ecosystem)
             version = files.read_facts(home, f"osv/{osv_ecosystem}").source_version
@@ -306,7 +310,9 @@ def key_parts(source_key: object) -> list[str] | None:
         parts = json.loads(source_key)
     except ValueError:
         return None
-    return parts if isinstance(parts, list) and len(parts) == 6 and all(isinstance(p, str) for p in parts) else None
+    if not isinstance(parts, list) or len(parts) != 6 or not all(isinstance(p, str) for p in parts):
+        return None
+    return parts if MAL_ID_RE.fullmatch(parts[0]) and parts[1] == PACKAGE_TYPE else None  # this scanner's keys only
 
 
 @dataclass
@@ -325,6 +331,7 @@ class Plan:
     not_evaluated: list[str] = field(default_factory=list)  # "<MAL id> <name>": a range this stage does not read
     unread: dict[str, str] = field(default_factory=dict)
     not_held: dict[str, int] = field(default_factory=dict)  # ecosystem with no held copy -> its packages not compared
+    empty: dict[str, int] = field(default_factory=dict)  # ecosystem whose held copy has no MAL- member -> open findings left
 
 
 def _edge(ref: str, edge_type: str, ends: dict[str, Any]) -> dict[str, Any]:
@@ -412,6 +419,7 @@ def plan(
             edges.append(_edge(f"mal-reports-{n}", REPORTS, {"from_ref": "mal-run", **finding_end}))
     # A record with a range this stage does not read says nothing certain about a version it does not list, so it
     # closes no finding whose package is still on the grid. A package that is gone is known: its finding closes.
+    out.empty = {ecosystem: 0 for ecosystem in sorted(held.empty)}
     unevaluated = {(r.mal_id, r.ecosystem, r.name) for r in held.records if r.ranged}
     present = {(p["ecosystem"], p.get("distro"), p["name"], p["version"]) for p in packages}
     for key, before in sorted(findings.items()):
@@ -420,6 +428,8 @@ def plan(
         parts = key_parts(key)
         if parts is None or parts[2] not in held.read:
             out.not_closed += 1
+            if parts is not None and parts[2] in out.empty:
+                out.empty[parts[2]] += 1
             continue
         if tuple(parts[2:]) in present and (parts[0], parts[2], normal[parts[2]](parts[4])) in unevaluated:
             out.not_closed += 1
@@ -429,7 +439,7 @@ def plan(
         nodes.append(_finding_node(f"mal-withdrawn-{out.withdrawn}", fields))
         out.withdrawn += 1
     out.matched, out.vulnerabilities_created, out.not_evaluated = len(seen), len(created), sorted(skipped)
-    out.outcome = "partial" if held.unread else "ok"
+    out.outcome = "partial" if held.unread or any(out.empty.values()) else "ok"
     run = {"source": SOURCE, "run_key": run_key, "observed_at": now, "outcome": out.outcome, "results_count": out.matched, "data_version": data_version}
     run_node = vex._node("mal-run", RUN_TYPE, f"{SCANNER_NAME} run {run_key}", {k: v for k, v in run.items() if v is not None}, DIMENSIONS[RUN_TYPE])
     out.claims = [vex_delta.Claim(KIND, f"mal-run:{run_key}", run_node, edges, nodes)]

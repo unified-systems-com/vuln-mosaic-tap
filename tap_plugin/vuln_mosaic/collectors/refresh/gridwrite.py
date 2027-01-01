@@ -64,6 +64,7 @@ _SITE_SOURCE_LINKS_AMBIGUOUS = "9c2d"
 _SITE_MAL_UNPLANNED = "3e41"
 _SITE_MAL_UNREAD = "a7f0"
 _SITE_MAL_NOT_HELD = "0b9e"
+_SITE_MAL_EMPTY = "c5d4"
 _SITE_MAL_NOT_EVALUATED = "d2b6"
 _SITE_MAL_KEY_TOO_LONG = "61c8"
 CNA_RATINGS = "cna_ratings"  # the label of the CNA ratings' document
@@ -656,6 +657,14 @@ def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, ou
             f"malicious packages: no OSV copy is held for {len(plan.not_held)} ecosystem(s) with installed packages, so they were not compared: {which}",
         )
     progress.set("malicious_packages.not_compared", sum(plan.not_held.values()))
+    progress.set("malicious_packages.empty_copy", len(plan.empty))
+    if plan.empty:
+        which = "; ".join(f"{ecosystem}: {left} open finding(s) left as they are" for ecosystem, left in sorted(plan.empty.items()))
+        _problem(
+            out, progress, _SITE_MAL_EMPTY, "MALICIOUS_PACKAGES_EMPTY_COPY",
+            f"malicious packages: the held copy of {len(plan.empty)} ecosystem(s) has no malicious-package record at all, "
+            f"which closes nothing: {which}",
+        )
     if plan.unread:
         why = "; ".join(f"{ecosystem}: {reason}" for ecosystem, reason in sorted(plan.unread.items()))
         _problem(
@@ -664,6 +673,9 @@ def _add_malicious_packages(settings: Settings, home: Path, execute: Execute, ou
             f"and {plan.not_closed} open finding(s) of theirs were left as they are: {why}",
         )
         progress.end(MALICIOUS_PACKAGES, PARTIAL, reason="malicious_packages_unread")
+        return
+    if any(plan.empty.values()):
+        progress.end(MALICIOUS_PACKAGES, PARTIAL, reason="malicious_packages_empty_copy")
         return
     progress.end(MALICIOUS_PACKAGES, COMPLETE)
 

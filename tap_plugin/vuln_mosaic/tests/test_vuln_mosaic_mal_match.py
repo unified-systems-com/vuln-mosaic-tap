@@ -345,6 +345,31 @@ def test_a_copy_with_a_record_that_cannot_be_read_closes_nothing(home) -> None: 
     assert _findings() == {"evil-pkg": ("open", None, "2026-12-31")}
 
 
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-mal-match-3")
+def test_a_held_copy_with_no_record_at_all_closes_nothing_and_the_run_is_partial(home) -> None:  # type: ignore[no-untyped-def]
+    from tap_plugin.vuln_mosaic.settings import parse_settings
+
+    from tap_grid.gryphon import execute_gryphon_raw
+
+    hold(home, "PyPI", {f"{MAL}.json": mal_record()})
+    _installed("evil-pkg", "1.0.0")
+    _run(home, NOW)
+    hold(home, "PyPI", {"PYSEC-2023-1.json": {"id": "PYSEC-2023-1"}}, build="20261021T000000")  # a copy that lost them all
+    out, progress = _stage(parse_settings(ON), home, execute_gryphon_raw)
+    assert progress.counts["malicious_packages.empty_copy"] == 1 and progress.counts["malicious_packages.withdrawn"] == 0
+    assert any("no malicious-package record at all" in str(p) and "pypi: 1 open finding(s)" in str(p) for p in out.problems)
+    again = _run(home, LATER)
+    assert (again.withdrawn, again.not_closed, again.outcome, again.empty) == (0, 1, "partial", {"pypi": 1})
+    assert _findings() == {"evil-pkg": ("open", None, "2026-12-31")}
+
+
+def test_a_key_that_is_not_this_scanners_is_never_read_as_one() -> None:
+    assert mal_match.key_parts(json.dumps([MAL, mal_match.PACKAGE_TYPE, "pypi", "none", "x", "1"])) is not None
+    assert mal_match.key_parts(json.dumps([MAL, "other_type", "pypi", "none", "x", "1"])) is None
+    assert mal_match.key_parts(json.dumps(["MAL-nope", mal_match.PACKAGE_TYPE, "pypi", "none", "x", "1"])) is None
+
+
 # -- in the grid write --------------------------------------------------------------------------------------------
 
 ON = {"grid": {"package_matching": {"enabled": True}}}
