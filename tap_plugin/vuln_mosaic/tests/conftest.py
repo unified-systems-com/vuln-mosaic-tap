@@ -297,7 +297,8 @@ def make_context(home: Path, upstream: Upstream | None, clock: Callable[[], date
     def no_fetcher(_hosts: frozenset[str]) -> Fetcher:
         raise AssertionError("unexpected HTTP fetch")
 
-    return RunContext(home, settings or run_settings({}), clock, fetcher or no_fetcher, git_factory)
+    # One tracker file at a time: this helper's choice for the tests, not a default of the plugin (Q485).
+    return RunContext(home, settings or run_settings({}), clock, fetcher or no_fetcher, git_factory, ubuntu_max_concurrent_requests=1)
 
 
 class FakeResponse(io.BytesIO):
