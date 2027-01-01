@@ -359,6 +359,25 @@ def test_the_grid_write_gives_an_advisory_node_its_own_documents_facts(home) -> 
 
 
 @pytest.mark.spec("req-vuln-mosaic-alias-6")
+def test_a_refresh_then_a_grid_write_resolve_an_advisory_none_of_whose_cves_is_on_the_grid(home, clock) -> None:
+    """The whole path for the ids a grid write reported run after run: the grid holds the advisory id and neither
+    of its CVEs, and no CVE document held names the advisory."""
+    on = {"sources": {"csaf_vex": {"enabled": True, "feeds": [WITH_ADVISORIES]}}}
+    before = Grid([_row(1, ALAS)])
+    assert write(before, home, on).unresolved == 1 and not before.batches, "before the refresh the id is in nothing held"
+    with store_of(home) as store:
+        out = source.refresh(ctx(home, clock, FakeOpener(routes()), ids=(ALAS,)), store)
+        assert out.ok and not out.incomplete and out.counts["advisories_published"] == 1
+        assert sorted(store.held_ids()) == [f"advisory:amazon/{ALAS}"], "no CVE document is held: neither CVE was asked for"
+    grid = Grid([_row(1, ALAS)])
+    written = write(grid, home, on)
+    assert (written.patched, written.unresolved, written.failed) == (1, 0, 0)
+    patch = grid.patches["eid-1"]
+    assert patch["aliases"] == ["CVE-2026-0001", "CVE-2026-0002"] and patch["description"] == "Two flaws in the example package."
+    assert "title" not in patch, "the publisher's title is the advisory id again, so none is written"
+
+
+@pytest.mark.spec("req-vuln-mosaic-alias-6")
 def test_a_failed_advisory_pass_does_not_cost_the_cve_documents_their_run(home, clock) -> None:
     from .test_vuln_mosaic_csaf import CVE, DOC_URL, doc
     from .test_vuln_mosaic_csaf import PATH as CVE_PATH
