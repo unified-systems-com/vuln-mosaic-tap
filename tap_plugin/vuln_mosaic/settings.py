@@ -67,10 +67,14 @@ class CsafFeed:
     provider_metadata_url: str
     vex_directory_url: str
     product_mapper: str
+    #: The publisher's directory of advisory documents, read to resolve advisory ids on the grid
+    #: (req-vuln-mosaic-alias-6; George, Q486a, via atc2, 2026-12-31). Not stated: advisories are not read.
+    advisory_directory_url: str | None = None
 
     @property
     def hosts(self) -> frozenset[str]:
-        return frozenset(urlsplit(u).hostname or "" for u in (self.provider_metadata_url, self.vex_directory_url))
+        urls = (self.provider_metadata_url, self.vex_directory_url, self.advisory_directory_url)
+        return frozenset(urlsplit(u).hostname or "" for u in urls if u is not None)
 
 
 @dataclass(frozen=True)
