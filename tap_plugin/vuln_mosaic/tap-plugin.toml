@@ -1,5 +1,5 @@
 manifest_version = "0"
-plugin_version = "0.16.1" # x-release-please-version
+plugin_version = "0.16.2" # x-release-please-version
 requires_tap = ">=0.10.0-rc.1"  # tap 0.10 is a breaking release: it boots fresh grids only, requires install.offline in boot records, and brings the GRIFT `updates` section the refresh writes its field patches through (req-vuln-mosaic-enrich, vuln-mosaic-tap#54; unified-systems-com/tap#1760). Earlier floors, for the record: 0.8.0 was the fleet floor compliance_core 0.9.9 required; 0.7.1 brought core's data_dir_stage, which the whole-file sources stage through (req-tap-plugin-datadir-staging, tap#1857/#1861), and the boot-record identity block (tap#1759); 0.6.4 brought run(self, ctx) and the run report (tap#1459), and 0.6.0 reset every migration chain (none here) and refuses GRIFT headers below the record floors (spine 2, batch 2)
 slug = "vuln_mosaic"
 name = "TAP Vuln Mosaic"
@@ -48,7 +48,7 @@ status = "compatible"
 [[boot.records]]
 name = "ci"
 description = "RESERVED NAME (req-boot-bootstrap-ci-record): the stack this plugin's own tests run in — depends_on closure (compliance_core, computing_core) + self, credential-free, with no population step that reaches the network (install.offline is false: the dependencies are fetched at their pinned tags). The consumer flips self to editable."
-sha256 = "06046213a8179c4ce446ed6d6be429b7bf1316f50ab9e9769114d47b15d5e653"
+sha256 = "5f0ebf5904cb583877254be8ddffe9c7ae27eb10bf9835033debe901d28152bc"
 
 # No seeded data. The refresh collector is configurable (req-vuln-mosaic-enrich-10), so its configurations and
 # the schedules that target them are an operator's (req-tap-cares-runconfig-seed-guard-2), never this plugin's.
