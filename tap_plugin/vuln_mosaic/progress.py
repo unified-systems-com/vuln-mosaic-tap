@@ -46,6 +46,9 @@ TRACKER_PLANS = {
     "ubuntu_cve_tracker": "grid:ubuntu_cve_tracker_plan",
     "debian_security_tracker": "grid:debian_security_tracker_plan",
 }
+#: The opt-in package-matching stage (req-vuln-mosaic-source-links).
+SOURCE_LINKS = "grid:source_links"
+MALICIOUS_PACKAGES = "grid:malicious_packages"
 STATEMENTS = "grid:statements"
 
 
@@ -177,9 +180,11 @@ __all__ = [
     "FAILED",
     "GRID_ENRICH",
     "GRID_READ",
+    "MALICIOUS_PACKAGES",
     "NOT_ATTEMPTED",
     "PARTIAL",
     "RETIRE_ALAS",
+    "SOURCE_LINKS",
     "STATEMENTS",
     "Progress",
     "source_phase",

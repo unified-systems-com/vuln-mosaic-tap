@@ -32,9 +32,11 @@ from tap_plugin.vuln_mosaic.progress import (
     FAILED,
     GRID_ENRICH,
     GRID_READ,
+    MALICIOUS_PACKAGES,
     NOT_ATTEMPTED,
     PARTIAL,
     RETIRE_ALAS,
+    SOURCE_LINKS,
     STATEMENTS,
     TRACKER_PLANS,
     Progress,
@@ -173,6 +175,16 @@ REFRESH_CONFIG_SCHEMA: dict[str, Any] = {
             "It never creates or deletes a vulnerability node. Needs the grid read: a run refuses a configuration that "
             "turns this on with the grid read off.",
         },
+        "grid_package_matching_enabled": {
+            "type": "boolean",
+            "title": "Match installed packages",
+            "description": "Optional; left out, it is off. On, a run also joins what this plugin holds to the packages "
+            "installed on the grid. (1) For an installed package that a current fixed CSAF VEX statement names among its "
+            "binary packages, it writes the source package node and the derives-from edge computing_core defines; this "
+            "part needs the csaf_vex source. (2) For a language package on the grid, whether or not a host installs it, "
+            "that a held OpenSSF malicious-package record names, it writes a finding from this plugin's scanner, with one scan run per refresh; this part needs "
+            "the osv source with those ecosystems held. Needs the grid read and the grid write.",
+        },
         "cvss_source_precedence": {
             "type": "array",
             "title": "CVSS source precedence",
@@ -273,6 +285,12 @@ def grid_problem(settings: dict[str, Any]) -> str | None:
             "grid_enabled is true while grid_vulnerability_types is empty: there is no type to read. Name at least "
             "one type (e.g. compliance_core__compliance_vulnerability), or turn grid_enabled off."
         )
+    if settings.get("grid_package_matching_enabled") and not (settings["grid_enabled"] and settings["grid_enrich_enabled"]):
+        return (
+            "grid_package_matching_enabled is true while grid_enabled or grid_enrich_enabled is false: package matching "
+            "reads the grid's packages and writes what it finds, so it would do nothing. Turn both on, or turn "
+            "grid_package_matching_enabled off."
+        )
     return None
 
 
@@ -282,6 +300,7 @@ def grid_settings(settings: dict[str, Any]) -> GridSettings:
         enabled=bool(settings["grid_enabled"]),
         vulnerability_types=tuple(settings["grid_vulnerability_types"]),
         enrich=bool(settings["grid_enrich_enabled"]),
+        package_matching=bool(settings.get("grid_package_matching_enabled", False)),  # optional: absent is off
     )
 
 
@@ -516,6 +535,8 @@ def _declared_scopes(settings: Settings) -> dict[str, Scope]:
         if settings.sources["csaf_vex"].enabled:
             phases.append(CSAF_PLAN)
         phases.extend(phase for name, phase in TRACKER_PLANS.items() if settings.sources[name].enabled)
+        if grid.package_matching:
+            phases.extend((SOURCE_LINKS, MALICIOUS_PACKAGES))
         phases.append(STATEMENTS)
     return {phase: _scope(phase) for phase in phases}
 
