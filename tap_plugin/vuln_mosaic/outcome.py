@@ -105,6 +105,9 @@ class RunContext:
     # The run configuration's csaf_vex_max_concurrent_requests (George, Q59). None when no configuration stated it (a
     # bare call): the csaf_vex source then refuses to run rather than pick a number.
     csaf_max_concurrent_requests: int | None = None  # what the run says while it runs (req-vuln-mosaic-refresh-progress)
+    # The run configuration's ubuntu_cve_tracker_max_concurrent_requests (George, Q485). None when no configuration
+    # stated it: the ubuntu_cve_tracker source then fails rather than pick a number.
+    ubuntu_max_concurrent_requests: int | None = None
 
 
 #: Why a run read no vulnerability ids from the grid (``RunReport.grid_unread``).

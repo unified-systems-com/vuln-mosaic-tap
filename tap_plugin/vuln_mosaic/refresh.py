@@ -70,6 +70,7 @@ def run_refresh(
     grid_writer: Callable[[Settings, Path], EnrichResult] | None = None,
     progress: Progress | None = None,
     csaf_max_concurrent_requests: int | None = None,
+    ubuntu_max_concurrent_requests: int | None = None,
 ) -> RunReport:
     """Run every enabled source once under the writer lock. One source failing never skips the rest."""
     root = resolve_home(home)
@@ -79,7 +80,7 @@ def run_refresh(
     with writer_lock(root):
         # Read the grid only once this run holds the lock, so a busy lock costs no grid query.
         grid_ids = _read_grid(settings, grid_reader, report, progress)
-        ctx = RunContext(root, settings, now, fetcher_factory, git_factory, grid_ids, progress, csaf_max_concurrent_requests)
+        ctx = RunContext(root, settings, now, fetcher_factory, git_factory, grid_ids, progress, csaf_max_concurrent_requests, ubuntu_max_concurrent_requests)
         for name in ORDER:
             if not settings.sources[name].enabled:
                 continue
