@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.14.16](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.15...v0.14.16) (2027-01-01)
+
+
+### Bug Fixes
+
+* a feed that no longer states the advisory directory does not use a held copy ([0d73cb2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/0d73cb217ec1d3eea23d22af326cddaeab5188b1))
+* advisory reading names each advisory a failed list left unread, and counts per feed ([ecf7bb7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/ecf7bb7b14d524457374201513af00553f335342))
+* advisory reporting fixes, and package matching says why a package has no release ([b41c32b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/b41c32b9380f32474a8e8e2f22fafbb801eaa8bc))
+* package matching says why a named package has no release ([30007f8](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/30007f881fc8365fca841cc33d0f3bae92a72fb1))
+
+
+### Documentation
+
+* the no-release message counts the packages on an unlisted operating system ([f6e2139](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/f6e21398a1eb045075157920b92450a8144c77e1))
+
 ## [0.14.15](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.14...v0.14.15) (2027-01-01)
 
 
