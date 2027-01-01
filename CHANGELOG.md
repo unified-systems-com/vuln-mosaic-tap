@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.9](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.8...v0.16.9) (2027-01-01)
+
+
+### Features
+
+* a distribution advisory's node inherits its CVEs' CWEs, marked inherited ([be88635](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/be8863587c316549c346323c7bb95b5914e27c25))
+* a distribution advisory's node inherits its CVEs' CWEs, marked inherited ([d6e1d52](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/d6e1d5244a9e9d425daec616a4f9b4695c120cf2))
+
+
+### Documentation
+
+* three older sentences say which node takes CWEs from its CVEs ([c4f9638](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/c4f9638025d329131b5dee10ca07a50e8a161f0d))
+
 ## [0.16.8](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.7...v0.16.8) (2027-01-01)
 
 
