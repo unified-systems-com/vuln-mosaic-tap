@@ -22,7 +22,9 @@ from typing import IO, Any
 from tap_plugin.vuln_mosaic.ids import CVE_ID_RE
 from tap_plugin.vuln_mosaic.staleness import parse_time, utcnow
 
-MAX_RECORD_BYTES = 8 * 1024 * 1024
+# One record: a CVE record, an NVD object, a CSAF document or list, a tracker file. 50 MiB (owner, 2027-01-01);
+# it was 8 MiB.
+MAX_RECORD_BYTES = 50 * 1024 * 1024
 MAX_ZIP_MEMBERS = 1_000_000
 MAX_ZIP_MEMBER_BYTES = 64 * 1024 * 1024
 MAX_ZIP_TOTAL_BYTES = 32 * 1024 * 1024 * 1024

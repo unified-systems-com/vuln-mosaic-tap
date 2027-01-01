@@ -33,7 +33,7 @@ def test_real_records_pass() -> None:
 
 
 # Explicit ids: pytest builds a test id from a bytes parameter's content, and the oversized case is
-# 8 MiB, which made the id itself 8 MiB long (it stalled the CI harness's collection).
+# as long as the record limit, which made the id itself that long (it stalled the CI harness's collection).
 @pytest.mark.parametrize(
     "raw",
     [
@@ -49,6 +49,16 @@ def test_real_records_pass() -> None:
 def test_malformed_cve_record_refused(raw: bytes) -> None:  # integrity-1
     with pytest.raises(integrity.IntegrityError):
         integrity.check_cve_record(raw, PUBLISHED_SSVC)
+
+
+def test_a_record_at_the_limit_is_read_and_one_byte_over_is_refused() -> None:  # integrity-1
+    assert integrity.MAX_RECORD_BYTES == 50 * 1024 * 1024
+    raw = corpus(PUBLISHED_SSVC)
+    at_limit = raw + b" " * (integrity.MAX_RECORD_BYTES - len(raw))  # JSON allows trailing white space
+    assert len(at_limit) == integrity.MAX_RECORD_BYTES
+    assert integrity.check_cve_record(at_limit, PUBLISHED_SSVC).state == "PUBLISHED"
+    with pytest.raises(integrity.IntegrityError, match="larger than"):
+        integrity.check_cve_record(at_limit + b" ", PUBLISHED_SSVC)
 
 
 NVD = {"cve": {"id": "CVE-2021-44228", "vulnStatus": "Analyzed", "lastModified": "2026-01-01T00:00:00.000"}}
