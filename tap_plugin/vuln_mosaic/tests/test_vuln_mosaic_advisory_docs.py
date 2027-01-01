@@ -346,3 +346,17 @@ def test_a_failed_advisory_pass_does_not_cost_the_cve_documents_their_run(home, 
             assert store.get(f"amazon/{CVE}").raw == doc(), "the CVE document read earlier in the run is held"
             assert store.facts().checked_at is not None, "and the source's check time moved"
             assert store.get(f"advisory:amazon/{ALAS}") is None
+
+
+@pytest.mark.spec("req-vuln-mosaic-alias-6")
+@pytest.mark.parametrize("broken", [{URL: 404}, {URL + ".sha512": (sha(b"other"), {})}, {ADVISORY_DIR + "changes.csv": 500}])
+def test_an_advisory_that_failed_one_run_is_fetched_again_the_next(home, clock, broken) -> None:  # type: ignore[no-untyped-def]
+    """The fetch goes by the held copy against the listed change, never by the source's check time, which an
+    incomplete run moves."""
+    with store_of(home) as store:
+        failed = source.refresh(ctx(home, clock, FakeOpener(routes(**broken))), store)
+        assert failed.incomplete and store.facts().checked_at is not None and store.get(f"advisory:amazon/{ALAS}") is None
+        opener = FakeOpener(routes())
+        out = source.refresh(ctx(home, clock, opener), store)
+        assert URL in urls(opener) and out.ok and not out.incomplete and out.counts["advisories_published"] == 1
+        assert store.get(f"advisory:amazon/{ALAS}").raw == advisory()
