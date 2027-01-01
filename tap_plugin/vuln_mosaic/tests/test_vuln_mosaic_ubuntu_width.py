@@ -105,7 +105,17 @@ def test_results_are_applied_in_cve_order_whatever_finishes_first(home, clock, m
 
 @pytest.mark.parametrize("status", [403, 429])
 def test_a_refusal_starts_no_further_file_and_applies_nothing_after_it(home, clock, status: int) -> None:  # type: ignore[no-untyped-def]
-    tracker = Tracker(answers={IDS[2]: status})
+    second_asked = threading.Event()
+
+    def on_file(cve_id: str) -> None:
+        # The refusal is held until the file before it is on the wire. Two at once does not promise that: a
+        # refusal that comes first leaves that file unsent, which the next test pins.
+        if cve_id == IDS[1]:
+            second_asked.set()
+        elif cve_id == IDS[2]:
+            assert second_asked.wait(WAIT), "the refused file is held until the one before it has been asked for"
+
+    tracker = Tracker(answers={IDS[2]: status}, on_file=on_file)
     out, _ = run(home, clock, tracker, 2)
     assert not out.ok and f"HTTP {status}" in (out.error or "")
     assert out.counts["published"] == 2, "the two files before the refused one, in CVE order, and none after it"
@@ -113,6 +123,38 @@ def test_a_refusal_starts_no_further_file_and_applies_nothing_after_it(home, clo
     with RecordStore.open_writer(home, source.SOURCE) as store:
         assert store.get(IDS[0]) is not None and store.get(IDS[1]) is not None
         assert all(store.get(cve_id) is None for cve_id in IDS[2:]), "a file in flight at the refusal is counted, never applied"
+
+
+def test_a_file_queued_before_a_refusal_and_not_yet_sent_is_not_asked_for(home, clock, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The other order two at once allows: the second CVE's worker has not sent its request when the third CVE's
+    is refused. No request is sent for it, it is not applied and not marked absent, and it is asked for next run."""
+    refusal_in = threading.Event()
+    real = source._fetch_file
+
+    def fetch(ctx: Any, cve_id: str, order: list[str], stop: threading.Event) -> Any:
+        if cve_id == IDS[1]:
+            assert refusal_in.wait(WAIT), "the second CVE's worker is held before it starts until the third is refused"
+        got = real(ctx, cve_id, order, stop)
+        if cve_id == IDS[2]:
+            refusal_in.set()
+        return got
+
+    monkeypatch.setattr(source, "_fetch_file", fetch)
+    tracker = Tracker(answers={IDS[2]: 403})
+    out, _ = run(home, clock, tracker, 2)
+    assert not out.ok and "HTTP 403" in (out.error or "")
+    assert tracker.files == [IDS[0], IDS[2]], "no request was sent for the file still queued at the refusal"
+    assert out.counts["published"] == 1 and out.counts["absent"] == 0 and out.counts["failed"] == 0
+    with RecordStore.open_writer(home, source.SOURCE) as store:
+        assert store.get(IDS[0]) is not None and all(store.get(cve_id) is None for cve_id in IDS[1:])
+        assert store.get_meta(source.checked_key(IDS[1])) is None, "never checked, so the next run asks for it"
+        assert store.facts().checked_at is None, "the source did not finish its check"
+    tracker.answers.clear()  # the next run, with the tracker answering again
+    again, _ = run(home, clock, tracker, 2)
+    assert again.ok and IDS[1] in tracker.files[2:], "the file left unsent is asked for on the next run"
+    assert (again.counts["unchanged"], again.counts["published"]) == (1, 7), "only the file already held is not asked for again"
+    with RecordStore.open_writer(home, source.SOURCE) as store:
+        assert store.get(IDS[1]) is not None
 
 
 def test_a_run_with_files_to_ask_for_and_no_number_fails_the_source_and_asks_nothing(home, clock) -> None:  # type: ignore[no-untyped-def]
