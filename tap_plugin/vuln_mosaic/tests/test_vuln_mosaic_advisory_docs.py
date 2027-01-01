@@ -291,7 +291,8 @@ class TestResolution:
         assert v["description"] == "Two flaws in the example package." and v["record_url"] == f"https://alas.aws.amazon.com/AL2023/{ALAS}.html"
         assert (v["published_at"], v["record_updated_at"]) == ("2026-12-01T00:00:00Z", LISTED)
         assert v["aliases"] == ["CVE-2026-0001", "CVE-2026-0002"] and v["kev"] is True and v["epss_score"] == 0.4
-        assert not {"title", "cwes", "cvss_score", "cvss_vector", "cvss_source"} & v.keys(), "no title, and no CWE or CVSS: the document has none"
+        assert not {"title", "cvss_score", "cvss_vector", "cvss_source"} & v.keys(), "no title and no CVSS: the document has none"
+        assert (v["cwes"], v["cwes_source"]) == ([], "inherited"), "no CVE record is held: an empty inherited list, never written (alias-7)"
 
     def test_an_advisory_that_names_no_cve_is_resolved_by_its_document_alone(self, home) -> None:
         hold_advisory(home, advisory(cves=()))

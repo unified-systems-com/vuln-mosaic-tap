@@ -90,6 +90,36 @@ def advisory_record_id(feed: CsafFeed, advisory_id: str) -> str:
     return f"advisory:{feed.name}/{advisory_id}"
 
 
+def want_advisory_aliases(settings: Settings, store: RecordStore, cvelist_store: RecordStore) -> int:
+    """Ask cvelist for each CVE a held advisory document names, so its record, and so its CWEs, are there when the
+    advisory's node is written (req-vuln-mosaic-alias-8; the rule ``ghsa.want_aliases`` applies to GitHub
+    advisories). Only a feed that states its advisory directory is read, as everywhere. Returns the ids added."""
+    added = 0
+    known = cvelist_store.wanted_ids() | cvelist_store.held_ids()
+    held = sorted(store.held_ids())
+    for feed in settings.sources[SOURCE].feeds:
+        publisher = stored_publisher(store, feed) if feed.advisory_directory_url is not None else None
+        if publisher is None:
+            continue
+        prefix = advisory_record_id(feed, "")
+        for key in held:
+            if not key.startswith(prefix):
+                continue
+            stored = store.get(key)
+            if stored is None or stored.state != PUBLISHED:
+                continue
+            try:
+                cve_ids = parse_advisory(stored.raw, key[len(prefix) :], publisher).cve_ids
+            except IntegrityError:
+                continue  # a held document that can no longer be read names nothing
+            for cve_id in sorted(cve_ids):
+                if cve_id not in known:
+                    cvelist_store.add_wanted(cve_id, "alas-alias")
+                    known.add(cve_id)
+                    added += 1
+    return added
+
+
 def path_key(feed: CsafFeed, cve_id: str) -> str:
     """Where the held document was served from: the only path a 404 can prove absent (Q46b)."""
     return f"path:{record_id(feed, cve_id)}"
