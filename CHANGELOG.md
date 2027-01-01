@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.16.4](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.3...v0.16.4) (2027-01-01)
+
+
+### Features
+
+* opt-in package matching: source links and malicious-package findings for installed packages ([e4d7d23](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/e4d7d230d2ddca821ffc72b1fb311e34ff541d10))
+* opt-in package matching: source links and malicious-package findings for installed packages ([78644e2](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/78644e2db08fda2c4428aa8ac66fe976bc8b56ab))
+
+
+### Bug Fixes
+
+* a record that names no package is unread; a finding whose package is gone always closes ([d42d6a9](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/d42d6a9b19b95f2f49e97100b8ee6efa101d46c7))
+* a record whose withdrawn marker is not text is a record that could not be read ([a30af9b](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/a30af9b3f499a0488c0105a2b2cdc708fce29f61))
+* package matching reads only the copies the osv source is on for, and closes nothing on an uncertain record ([e5b1b41](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/e5b1b410da523236ed306581547e704dae6e22cb))
+* the withdrawn check covers a record with no affected entry; a qualified ecosystem is still that ecosystem ([70bc440](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/70bc440ef029903113eb01b29ac5aa6f330db7c9))
+
 ## [0.16.3](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.2...v0.16.3) (2027-01-01)
 
 
