@@ -222,7 +222,7 @@ class TestSource:
             for bad in (500, (b'"2026/cve-2026-0001.json","2026-01-01T00:00:00Z"\n', {})):
                 out = source.refresh(ctx(home, clock, FakeOpener(routes(**{ADVISORY_DIR + "changes.csv": bad}))), store)
                 assert out.ok and out.incomplete and out.counts["advisory_lists_failed"] == 1
-                assert store.get(f"advisory:amazon/{ALAS}").raw == advisory() and out.items_failed == ["amazon: advisory list"]
+                assert store.get(f"advisory:amazon/{ALAS}").raw == advisory() and out.items_failed == [ALAS], "each advisory asked for is named"
 
     def test_a_listed_document_not_served_leaves_the_source_incomplete_and_the_held_copy_is_kept(self, home, clock) -> None:
         with store_of(home) as store:
@@ -378,3 +378,27 @@ def test_an_advisory_that_failed_one_run_is_fetched_again_the_next(home, clock, 
         out = source.refresh(ctx(home, clock, opener), store)
         assert URL in urls(opener) and out.ok and not out.incomplete and out.counts["advisories_published"] == 1
         assert store.get(f"advisory:amazon/{ALAS}").raw == advisory()
+
+
+@pytest.mark.spec("req-vuln-mosaic-alias-6")
+def test_each_feeds_list_read_message_counts_that_feed_alone(home, clock) -> None:
+    """Two feeds that both state an advisory directory, neither listing the id asked for: each says 0 of 1 listed.
+    The count on the outcome runs across feeds and must not be what a feed's own message subtracts."""
+    second_url = METADATA_URL.replace("/.well-known/", "/second/")
+    second_metadata = json.loads((CORPUS / "provider-metadata.json").read_bytes())
+    second_metadata["canonical_url"] = second_url
+    feeds = [WITH_ADVISORIES, {**WITH_ADVISORIES, "name": "amazon2", "provider_metadata_url": second_url}]
+    served = routes(**{
+        second_url: (json.dumps(second_metadata).encode(), {}),
+        ADVISORY_DIR + "changes.csv": (_changes(("2018/alas2-2018-996.json", "2018-04-20T00:00:00Z")), {}),
+    })  # fmt: skip
+    report = RunReport()
+    made = make_context(home, None, clock, parse_settings({"sources": {"csaf_vex": {"enabled": True, "feeds": feeds}}}), fetcher_for(FakeOpener(served)))
+    made.grid_ids, made.csaf_max_concurrent_requests, made.progress = (ALAS,), 2, Progress(report)
+    with store_of(home) as store:
+        out = source.refresh(made, store)
+    assert out.ok, out.error
+    read = [e["message_data"] for e in report.entries("info") if e["message_code"] == "CSAF_ADVISORY_LIST_READ"]
+    assert [(d["feed"], d["grid_listed"], d["to_fetch"]) for d in read] == [("amazon", 0, 0), ("amazon2", 0, 0)]
+    assert all("0 of the grid's 1 advisory id(s)" in e["message"] for e in report.entries("info") if e["message_code"] == "CSAF_ADVISORY_LIST_READ")
+    assert out.counts["advisories_unlisted"] == 2, "the outcome's count is across feeds"
