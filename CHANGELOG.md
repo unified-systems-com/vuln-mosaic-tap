@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.8](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.7...v0.16.8) (2027-01-01)
+
+
+### Bug Fixes
+
+* the record limit is 50 MiB ([82d50b1](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/82d50b1a7137f8a719cd44d832e86deb06ded8d6))
+* the record limit is 50 MiB ([6ca38af](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/6ca38aff3566a979aca72808dfaee4790da179ed))
+
+
+### Documentation
+
+* the spec says a record is at most 50 MiB ([bc16697](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/bc166978156a8580aaa0a94463ed8b68528b03fc))
+
 ## [0.16.7](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.6...v0.16.7) (2027-01-01)
 
 
