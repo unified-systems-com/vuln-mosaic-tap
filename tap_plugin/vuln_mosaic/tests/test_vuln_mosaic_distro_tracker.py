@@ -161,6 +161,8 @@ class TestUbuntuFile:
             scenario_uct() + b"\njammy_examplelib: needed\n",  # outside a block, and stated twice
             scenario_uct() + b"\njammy_otherlib: fixed-ish\n",  # outside a block, an unknown word
             scenario_uct() + b"\njammy_otherlib:\n",  # outside a block, no word
+            scenario_uct() + b"\nJammy_otherlib: needed\n",  # outside a block, a status word under a key that is no release key
+            scenario_uct() + b"\n jammy_otherlib: needed\n",  # outside a block, indented
         ],
     )
     def test_a_file_that_cannot_be_placed_whole_is_refused(self, raw: bytes) -> None:
