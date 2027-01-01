@@ -477,7 +477,7 @@ def _report_unresolved(unresolved: list[str], advisories: AdvisoryIndex | None, 
         _problem(
             out, progress, _SITE_IDS_UNRESOLVED, "GRID_IDS_UNRESOLVED",
             f"grid write: {len(unresolved)} id(s) are in no dataset held, so nothing was written to their nodes "
-            f"(a GO id needs the osv source's Go ecosystem; an ALAS id needs a held CSAF document that names it): {named}{more}",
+            f"(a GO id needs the osv source's Go ecosystem; an ALAS id needs its own advisory document held, or a held CSAF document that names it): {named}{more}",
             keep=False,
         )
     if advisories is not None and advisories.unreadable:

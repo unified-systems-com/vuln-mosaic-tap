@@ -83,6 +83,10 @@ def default_opener(allowed_hosts: frozenset[str]) -> urllib.request.OpenerDirect
     )
 
 
+class TooLarge(FetchError):
+    """The body is over the caller's size limit. Reading stopped at the limit, so its full size is not known."""
+
+
 class Fetcher:
     """Fetches from a fixed set of hosts. ``opener`` is injectable so tests use no network."""
 
@@ -135,7 +139,7 @@ class Fetcher:
             response.close()
             self._account(started, len(body), not read_whole)
         if len(body) > max_bytes:
-            raise FetchError(f"{url}: body larger than {max_bytes} bytes")
+            raise TooLarge(f"{url}: body larger than {max_bytes} bytes")
         return body, header_map
 
     def download(
