@@ -158,12 +158,37 @@ class TestUbuntuFile:
             b"\xff\xfe not utf-8",
             # Review round 2 on #112: a status row the parser would otherwise skip, and so read as withdrawn.
             scenario_uct().replace(b"jammy_examplelib:", b" jammy_examplelib:"),  # indented
-            scenario_uct().replace(b"\njammy_examplelib:", b"\n\njammy_examplelib:"),  # after a blank line
+            scenario_uct() + b"\njammy_examplelib: needed\n",  # outside a block, and stated twice
+            scenario_uct() + b"\njammy_otherlib: fixed-ish\n",  # outside a block, an unknown word
+            scenario_uct() + b"\njammy_otherlib:\n",  # outside a block, no word
+            scenario_uct() + b"\nJammy_otherlib: needed\n",  # outside a block, a status word under a key that is no release key
+            scenario_uct() + b"\n jammy_otherlib: needed\n",  # outside a block, indented
         ],
     )
     def test_a_file_that_cannot_be_placed_whole_is_refused(self, raw: bytes) -> None:
         with pytest.raises(IntegrityError):
             parse_uct(raw, SCENARIO)
+
+    def test_a_status_line_outside_a_patches_block_is_read_as_it_states(self) -> None:
+        """The tracker's older files have no ``Patches_`` line: their status lines follow the headers, and each
+        names its own release and package. They are read, not refused, so one line for a release that ended
+        years ago does not cost the CVE its statements on the listed releases (VM-27)."""
+        old = (
+            f"PublicDate: 2099-01-02 00:00:00 UTC\nCandidate: {SCENARIO}\nReferences:\nDescription:\n An invented issue.\n"
+            "Notes:\nPriority: medium\nDiscovered-by:\nAssigned-to:\nCVSS:\n\nBugs:\n"
+            "dapper_examplelib: ignored (end of life)\nesm-infra/focal_examplelib: released (1.0-2)\n"
+            "upstream_examplelib: needs-triage\n"
+        ).encode()
+        rows = {(r.release, r.package): (r.status, r.note) for r in parse_uct(old, SCENARIO).rows}
+        assert rows == {
+            ("dapper", "examplelib"): ("ignored", "end of life"),
+            ("esm-infra/focal", "examplelib"): ("released", "1.0-2"),
+            ("upstream", "examplelib"): ("needs-triage", None),
+        }
+        after_blank = scenario_uct().replace(b"\njammy_examplelib:", b"\n\njammy_examplelib:")
+        assert parse_uct(after_blank, SCENARIO).rows == parse_uct(scenario_uct(), SCENARIO).rows
+        claims, _dne = vex_distro.ubuntu_claims(parse_uct(old, SCENARIO), ["esm-infra/focal"])
+        assert [(c.release, c.word) for c in claims] == [("esm-infra/focal", "released")], "a release not listed writes nothing"
 
     def test_a_per_package_priority_override_is_read(self) -> None:
         raw = scenario_uct().replace(b"Priority: low\n", b"Priority: low\nPriority_examplelib: high\n")
