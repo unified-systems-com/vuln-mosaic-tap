@@ -181,6 +181,19 @@ class TestPlan:
         plan = _plan([package("evil-pkg", "1.5")], held(ranged), {key: {"source_key": key, "status": "open"}}, {MAL})
         assert (plan.withdrawn, plan.not_closed, plan.matched) == (0, 1, 0) and plan.not_evaluated == [f"{MAL} evil-pkg"]
         assert mal_match.FINDING_TYPE not in _by_type(plan)
+        # A list beside such a range is read for a match, and is no ground to close a version it leaves out.
+        ranged["affected"][0]["versions"] = ["1.0"]
+        plan = _plan([package("evil-pkg", "1.5")], held(ranged), {key: {"source_key": key, "status": "open"}}, {MAL})
+        assert (plan.withdrawn, plan.not_closed) == (0, 1)
+        # The package gone from the grid is known, whatever the record says: the finding closes.
+        plan = _plan([package("other", "1")], held(ranged), {key: {"source_key": key, "status": "open"}}, {MAL})
+        assert (plan.withdrawn, plan.not_closed) == (1, 0)
+
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-1")
+    def test_a_record_in_a_folder_of_the_copy_is_still_read(self, home) -> None:  # type: ignore[no-untyped-def]
+        hold(home, "PyPI", {f"PyPI/{MAL}.json": mal_record()})
+        got = mal_match.read_held(home, {"pypi": {"evil-pkg"}})
+        assert got.scanned == 1 and [r.mal_id for r in got.records] == [MAL] and "pypi" in got.read
 
     @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
     def test_an_ecosystem_with_no_held_copy_is_counted_closes_nothing_and_is_not_a_failure(self) -> None:
@@ -221,7 +234,11 @@ class TestHeld:
         assert "pypi" not in got.read and [r.mal_id for r in got.records] == [MAL]
 
     @pytest.mark.spec("req-vuln-mosaic-mal-match-3")
-    @pytest.mark.parametrize("member", ["{}", "[]", '{"id": "CVE-2024-1"}', '{"id": "MAL-2023-2", "affected": 42}', '{"id": "MAL-2023-2", "affected": ["x"]}'])
+    @pytest.mark.parametrize("member", [
+        "{}", "[]", '{"id": "CVE-2024-1"}', '{"id": "MAL-2023-2", "affected": 42}', '{"id": "MAL-2023-2", "affected": ["x"]}',
+        '{"id": "MAL-2023-2", "affected": [{"versions": ["1"]}]}', '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI"}}]}',
+        '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "versions": [1]}]}',
+    ])
     def test_a_record_of_another_shape_is_unread_and_stops_nothing_else(self, home, member) -> None:  # type: ignore[no-untyped-def]
         hold(home, "PyPI", {f"{MAL}.json": mal_record(), "MAL-2023-2.json": member})
         got = mal_match.read_held(home, {"pypi": {"evil-pkg"}})

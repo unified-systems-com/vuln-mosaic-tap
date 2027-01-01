@@ -95,6 +95,7 @@ class Record:
     versions: frozenset[str]
     every_version: bool
     evaluable: bool  # False: a range other than "every version" and no list of versions
+    ranged: bool = False  # True: it gives a range other than "every version", which this stage does not read
     summary: str | None = None
     details: str | None = None
     published: str | None = None
@@ -111,14 +112,24 @@ def _every_version(ranges: object) -> bool:
 
 def readable(document: object) -> bool:
     """Whether a ``MAL-`` member has the shape this stage reads: an object with a ``MAL-`` id whose ``affected``,
-    when given, is a list of objects. Anything else is a record that could not be read, so its ecosystem's
-    findings are not closed on the strength of it."""
+    when given, is a list of objects that each name a package (an ecosystem and a name, both text) and whose
+    ``versions``, when given, is a list of text. Anything else is a record that could not be read, so its
+    ecosystem's findings are not closed on the strength of it."""
     if not isinstance(document, dict) or not isinstance(document.get("id"), str) or not MAL_ID_RE.fullmatch(document["id"]):
         return False
     affected = document.get("affected")
     if affected is None:
         return True
-    return isinstance(affected, list) and all(isinstance(a, dict) and isinstance(a.get("package", {}), dict) for a in affected)
+    if not isinstance(affected, list):
+        return False
+    for entry in affected:
+        package = entry.get("package") if isinstance(entry, dict) else None
+        if not isinstance(package, dict) or not isinstance(package.get("ecosystem"), str) or not isinstance(package.get("name"), str):
+            return False
+        versions = entry.get("versions")
+        if versions is not None and not (isinstance(versions, list) and all(isinstance(v, str) for v in versions)):
+            return False
+    return True
 
 
 def records_of(document: object, osv_ecosystem: str) -> list[Record]:
@@ -142,6 +153,7 @@ def records_of(document: object, osv_ecosystem: str) -> list[Record]:
         found.append(
             Record(
                 mal_id, ecosystem, normal(package["name"]), versions, every, evaluable=every or bool(versions) or not ranges,
+                ranged=bool(ranges) and not every,
                 summary=document.get("summary") if isinstance(document.get("summary"), str) else None,
                 details=document.get("details") if isinstance(document.get("details"), str) else None,
                 published=document.get("published") if isinstance(document.get("published"), str) else None,
@@ -187,7 +199,9 @@ def read_held(home: Path, wanted: Mapping[str, set[str]]) -> Held:
             try:
                 with zipfile.ZipFile(handle) as archive:
                     for info in archive.infolist():
-                        if not info.filename.startswith("MAL-") or not info.filename.endswith(".json"):
+                        # By the member's own name, wherever in the zip it sits: a copy laid out in folders is
+                        # still read, never taken for a copy with no such record.
+                        if not info.filename.rpartition("/")[2].startswith("MAL-") or not info.filename.endswith(".json"):
                             continue
                         out.scanned += 1
                         try:
@@ -342,6 +356,7 @@ def plan(
         vex._node("mal-scanner", SCANNER_TYPE, SCANNER_NAME, {"source": SOURCE, "scanner_key": SCANNER_KEY, "name": SCANNER_NAME}, DIMENSIONS[SCANNER_TYPE])
     ]
     edges: list[dict[str, Any]] = [_edge("mal-performs", PERFORMS, {"from_ref": "mal-scanner", "to_ref": "mal-run"})]
+    packages = list(packages)
     seen: set[str] = set()
     created: set[str] = set()
     skipped: set[str] = set()
@@ -395,8 +410,10 @@ def plan(
                         vuln = {"vuln_id": record.mal_id, "title": (record.summary or f"Malicious package {record.name}")[:255], "description": record.details}
                         nodes.append(vex._node(f"mal-vuln-{n}", vex.VULNERABILITY_TYPE, record.mal_id, {k: v for k, v in vuln.items() if v is not None}, DIMENSIONS[vex.VULNERABILITY_TYPE]))
             edges.append(_edge(f"mal-reports-{n}", REPORTS, {"from_ref": "mal-run", **finding_end}))
-    # A record this stage declined to evaluate says nothing about its package, so it closes nothing.
-    unevaluated = {(r.mal_id, r.ecosystem, r.name) for r in held.records if not r.evaluable}
+    # A record with a range this stage does not read says nothing certain about a version it does not list, so it
+    # closes no finding whose package is still on the grid. A package that is gone is known: its finding closes.
+    unevaluated = {(r.mal_id, r.ecosystem, r.name) for r in held.records if r.ranged}
+    present = {(p["ecosystem"], p.get("distro"), p["name"], p["version"]) for p in packages}
     for key, before in sorted(findings.items()):
         if key in seen or before.get("status") != OPEN:
             continue
@@ -404,7 +421,7 @@ def plan(
         if parts is None or parts[2] not in held.read:
             out.not_closed += 1
             continue
-        if (parts[0], parts[2], normal[parts[2]](parts[4]) if parts[2] in normal else parts[4]) in unevaluated:
+        if tuple(parts[2:]) in present and (parts[0], parts[2], normal[parts[2]](parts[4])) in unevaluated:
             out.not_closed += 1
             continue
         fields = {name: before.get(name) for name in FINDING_FIELDS}
