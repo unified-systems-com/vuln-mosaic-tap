@@ -125,6 +125,8 @@ def readable(document: object) -> bool:
         return True
     if not isinstance(affected, list):
         return False
+    if document.get("withdrawn") is not None and not isinstance(document["withdrawn"], str):
+        return False  # a withdrawn record matches nothing, so what says it is withdrawn has to be the time OSV gives
     for entry in affected:
         package = entry.get("package") if isinstance(entry, dict) else None
         if not isinstance(package, dict) or not isinstance(package.get("ecosystem"), str) or not isinstance(package.get("name"), str):
