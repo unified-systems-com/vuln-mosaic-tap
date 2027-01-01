@@ -193,6 +193,13 @@ class TestPlan:
         plan = _plan([package("other", "1")], held(ranged), {key: {"source_key": key, "status": "open"}}, {MAL})
         assert (plan.withdrawn, plan.not_closed) == (1, 0)
 
+    @pytest.mark.spec("req-vuln-mosaic-mal-match-1")
+    def test_an_ecosystem_with_a_qualifier_is_still_that_ecosystem(self) -> None:
+        qualified = mal_record(affected=[{"package": {"ecosystem": "PyPI:https://example.invalid/simple", "name": "evil-pkg"}, "versions": ["1.0.0"]}])
+        (record,) = mal_match.records_of(qualified, "PyPI")
+        assert record.matches("1.0.0") and record.ecosystem == "pypi"
+        assert mal_match.records_of(mal_record(affected=[{"package": {"ecosystem": "PyPIx", "name": "evil-pkg"}, "versions": ["1.0.0"]}]), "PyPI") == []
+
     @pytest.mark.spec("req-vuln-mosaic-mal-match-4")
     def test_a_record_that_gives_no_version_and_no_range_closes_nothing(self) -> None:
         key = mal_match.finding_key(MAL, package("evil-pkg", "1.5"))
@@ -251,6 +258,7 @@ class TestHeld:
         "{}", "[]", '{"id": "CVE-2024-1"}', '{"id": "MAL-2023-2", "affected": 42}', '{"id": "MAL-2023-2", "affected": ["x"]}',
         '{"id": "MAL-2023-2", "affected": [{"versions": ["1"]}]}', '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI"}}]}',
         '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "versions": [1]}]}',
+        '{"id": "MAL-2023-2", "withdrawn": 42}',
         '{"id": "MAL-2023-2", "affected": [], "withdrawn": 42}',
         '{"id": "MAL-2023-2", "affected": [], "withdrawn": true}',
         '{"id": "MAL-2023-2", "affected": [{"package": {"ecosystem": "PyPI", "name": "x"}, "ranges": {}}]}',
