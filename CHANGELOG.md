@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.14.15](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.14...v0.14.15) (2027-01-01)
+
+
+### Features
+
+* an advisory id resolves from the publisher's own advisory document ([076d1ec](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/076d1ecc76564c9d6c3f125d727ffe4aa29ddd19))
+* an advisory id resolves from the publisher's own advisory document ([d0f86db](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/d0f86dbc0be127b57c38430baccbfeb346e21f2f))
+
+
+### Bug Fixes
+
+* a held advisory document is the whole answer, even naming no CVE ([5147ef7](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/5147ef7c7de7b937b4f991f268f72be4917c40d3))
+
 ## [0.14.14](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.14.13...v0.14.14) (2027-01-01)
 
 
