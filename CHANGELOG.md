@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.7](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.6...v0.16.7) (2027-01-01)
+
+
+### Bug Fixes
+
+* package matching says why a named package has no release ([5682e2f](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/5682e2fbd7028faa448a8358c5bbb0e776f9a8a9))
+* package matching says why a named package has no release ([98c9298](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/98c9298a84149995eb98ef326b10e9768504f13c))
+
+
+### Documentation
+
+* the no-release message counts the packages on an unlisted operating system ([be91078](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/be9107888159ebda05bb7da8f0738898d6a326c8))
+
 ## [0.16.6](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.5...v0.16.6) (2027-01-01)
 
 
