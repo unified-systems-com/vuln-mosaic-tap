@@ -85,12 +85,14 @@ class SourceSettings:
 
 @dataclass(frozen=True)
 class GridSettings:
-    """What one refresh run does with the grid. Every field is the run configuration's (req-vuln-mosaic-enrich-23):
-    none has a default, and the settings file holds none of them."""
+    """What one refresh run does with the grid. Every field is the run configuration's (req-vuln-mosaic-enrich-23),
+    and the settings file holds none of them. The first three have no default. ``package_matching`` is the one
+    optional choice: a configuration that does not state it has it off (George, Q484, via atc2, 2026-12-31)."""
 
     enabled: bool
     vulnerability_types: tuple[str, ...]
     enrich: bool
+    package_matching: bool = False
 
 
 @dataclass(frozen=True)

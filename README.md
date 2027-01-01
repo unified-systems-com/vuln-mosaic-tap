@@ -104,6 +104,14 @@ This product uses data from the NVD API but is not endorsed or certified by the 
 
 The CVE panel shows the same notice wherever it shows NVD data.
 
+## Package matching (opt-in)
+
+Off by default. Set `"grid_package_matching_enabled": true` in the run configuration and each refresh also links installed packages to their source packages (`req-vuln-mosaic-source-links`): for a `computing_core__package` that a current fixed CSAF statement names among its binary packages, on the release its host runs and the repository its purl names, it writes the `computing_core__source_package` node and the `DERIVES_FROM_SOURCE_PACKAGE__computing_core` edge. It needs the `csaf_vex` source on and computing_core 0.16.0 or later.
+
+Nothing is written on a guess: a package that already has a source edge, a host whose operating system is not one of Amazon Linux 1, 2 or 2023, and a package two source names claim all write no link, and the run counts each (`source_links.*`) under scope `grid:source_links`. A grid that cannot be read writes no link either; that run has no counts, and the scope ends `failed` with the reason. A link is not removed when a publisher later stops naming the binary.
+
+The same switch also compares installed language packages (npm, PyPI, crates.io, RubyGems, NuGet, Go, Maven) with the OpenSSF malicious-package records in the OSV copies you hold (`req-vuln-mosaic-mal-match`). Each match is written as a finding from the scanner "OpenSSF malicious packages (via vuln-mosaic)", carried by the package, with one scan run per refresh, under scope `grid:malicious_packages`. This is the one case where this plugin writes findings and creates vulnerability nodes (for matched `MAL-` ids only). A finding that no longer matches is marked `withdrawn` (`not_returned`). Hold the OSV ecosystems of the packages you install: an ecosystem with installed packages and no held copy is not compared and closes nothing, and the run warns of it by name with the number of packages not compared. A held copy that cannot be read in full makes the run partial. A record that names a package only by a version range other than "every version" is not evaluated; the run counts and names those.
+
 ## Configuring the refresh
 
 `vuln_mosaic:refresh` is a configurable collector (v0.9.0 on), and the plugin seeds no run configuration and no schedule. A deployment creates both: a boot profile `configurations` entry, then a schedule targeting it (suggested cron `41 * * * *`). The configuration is at version 6. The seven settings below are required, and nothing defaults any of them. An eighth, `max_nodes_per_run`, is optional: leave it out and a run patches every vulnerability node it can, a batch at a time; set it and a run stops after patching that many and leaves the rest for the next run.
@@ -141,6 +149,7 @@ The CVE panel shows the same notice wherever it shows NVD data.
 ```
 
 - `sources` (v6): every source, each with `enabled` and `max_age_days` (a dataset checked longer ago is stale), plus `cvelist`'s `mode` (`wanted` or `full`), `osv`'s `ecosystems` and each tracker's `releases`. All of it is required. `csaf_vex` on needs at least one feed in `settings.json`, and a tracker on needs at least one release, or the run refuses the configuration (`req-vuln-mosaic-run-policy`).
+- `grid_package_matching_enabled`: optional, and off when left out; see *Package matching* above. It is the one grid choice a configuration may leave unstated, and adding it raised no configuration version.
 - `grid_enabled`, `grid_vulnerability_types`, `grid_enrich_enabled` (v5): whether a run reads the vulnerability ids on the grid, from which entity types, and whether it then fills the facts those nodes lack. The read and the write have no limit of their own: a run reads every node of every listed type, a page at a time. If the grid ever returns a page that does not move the read forward, the read ends there and the run report says so (`GRID_WRITE_READ_STALLED`, `RATINGS_READ_STALLED`), so a part read is never shown as a whole one. Two costs grow with the grid and nothing caps them: the ids read are held in memory for the run (about 100 bytes an id), and every id the grid has ever held stays wanted and is refreshed on every run, even after its node is gone.
 - The facts are written as GRIFT updates through the run, so they are the run's results: the run's written count includes them, and a node that changed or was deleted between the read and the write is refused alone, named in the run report, and picked up by the next run.
 

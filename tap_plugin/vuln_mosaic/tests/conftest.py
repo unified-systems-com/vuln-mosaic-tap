@@ -99,6 +99,7 @@ def run_settings(data: Mapping[str, object] | None = None) -> Settings:
         enabled=bool(grid.get("enabled", True)),
         vulnerability_types=tuple(types),
         enrich=bool(enrich.get("enabled", grid.get("enabled", True))),
+        package_matching=bool((grid.get("package_matching") or {}).get("enabled", False)),  # type: ignore[union-attr]
     )
     try:
         file = parse_file(file_part(rest))

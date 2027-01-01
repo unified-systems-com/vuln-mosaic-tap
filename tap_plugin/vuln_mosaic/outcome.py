@@ -51,6 +51,10 @@ class EnrichResult:
     batches: list[tuple[str, list[Any]]] = field(default_factory=list)
     alas_retirement_not_planned: bool = False  # the removed alas source's claims could not be read: scope partial
     csaf_vex_not_planned: bool = False  # the CSAF VEX plan could not be made: the statements scope is partial
+    malicious_packages_not_planned: bool = False  # the matching reads failed: nothing written, its scope failed
+    source_links_not_planned: bool = False  # the package-matching reads failed: no link written, its scope failed
+    # The current CSAF statements this run planned, as node fields: what the package-matching stage reads.
+    csaf_statements: list[dict[str, Any]] | None = None
     trackers_not_planned: list[str] = field(default_factory=list)  # distribution trackers whose plan could not be made
 
 
