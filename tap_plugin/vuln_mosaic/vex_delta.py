@@ -23,6 +23,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from tap_plugin.vuln_mosaic import ratings as rating_nodes
@@ -146,10 +147,37 @@ def same(held: object, ours: object) -> bool:
     return held == ours
 
 
+#: The statement fields that hold a time. One instant has more than one spelling (``Z`` or ``+00:00``, with or
+#: without a fraction), and the grid hands back its own, so these are compared as instants (VM-26).
+TIME_FIELDS = frozenset({"stated_at", "revised_at"})
+
+
+def _instant(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    return None
+
+
+def same_instant(held: object, ours: object) -> bool:
+    """Equal as instants, however each is spelt. A value that is not a time, or a time with no offset beside one
+    with an offset, is equal only to itself."""
+    a, b = _instant(held), _instant(ours)
+    if a is None or b is None or (a.tzinfo is None) != (b.tzinfo is None):
+        return held == ours
+    return a == b
+
+
 def _fields_equal(claim: Claim, row: Mapping[str, Any]) -> bool:
     names = vex.STATEMENT_FIELDS if claim.kind == STATEMENT else RATING_FIELDS
     ours = claim.node["node"]
-    return all(same(row.get(name), ours.get(name)) for name in names)
+    return all(
+        (same_instant if name in TIME_FIELDS else same)(row.get(name), ours.get(name)) for name in names
+    )
 
 
 def _links_query(node_type: str, edge_type: str, target_type: str) -> str:
@@ -237,4 +265,4 @@ def changed_only(
     return out
 
 
-__all__ = ["Claim", "Delta", "changed_only", "claims_of", "envelopes_of", "read_links", "same"]
+__all__ = ["Claim", "Delta", "changed_only", "claims_of", "envelopes_of", "read_links", "same", "same_instant"]
