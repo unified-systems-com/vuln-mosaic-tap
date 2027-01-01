@@ -272,6 +272,32 @@ def test_the_package_read_pages_through_more_packages_than_a_page_holds() -> Non
     assert sorted(row["name"] for row in rows) == ["lib3", "openssh-clients"]
 
 
+@real_grid
+@pytest.mark.spec("req-vuln-mosaic-source-links-2")
+def test_a_traversal_read_asks_for_the_named_packages_only() -> None:
+    """The named packages are few among many: the grid is asked for them by id, not for every id between the
+    first and the last of them."""
+    from tap_grid.gryphon import execute_gryphon_raw
+
+    e = Estate()
+    host = e.host(("amzn", "2023"))
+    first = e.package("openssh-clients", host)
+    for n in range(6):
+        e.package(f"lib{n}", host)
+    last = e.package("openssh-server", host)
+    returned: list[int] = []
+
+    def counted(query: str, params: dict[str, Any]) -> dict[str, Any]:
+        result = execute_gryphon_raw(query, params)
+        if "INSTALLS_PACKAGE" in query:
+            returned.append(len(result.get("rows") or []))
+        return result
+
+    wanted = [{"eid": str(first.pk)}, {"eid": str(last.pk)}]
+    assert source_links.read_releases(counted, wanted) == {str(first.pk): {"amzn2023"}, str(last.pk): {"amzn2023"}}
+    assert returned == [2]
+
+
 @pytest.mark.spec("req-vuln-mosaic-source-links-3")
 def test_a_grid_that_cannot_be_read_raises_and_plans_nothing() -> None:
     def broken(query: str, params: dict[str, Any]) -> dict[str, Any]:

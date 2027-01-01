@@ -59,7 +59,7 @@ RELEASE_TOKENS: dict[tuple[str, str], str] = {
     ("amzn", "2023"): "amzn2023",
 }
 
-#: Keys per traversal read, and rows per page of the package read: the page the other reads use.
+#: Ids per traversal read, and rows per page of the package read: the page the other reads use.
 WINDOW = 500
 #: The id the package read starts after: entity ids are UUIDs, and the read is paged by them.
 FIRST_ID = "00000000-0000-0000-0000-000000000000"
@@ -216,11 +216,14 @@ def read_packages(execute: Execute, wanted: set[tuple[str, str]], page: int = WI
     return kept
 
 
-def _windows(values: Iterable[str]) -> Iterable[tuple[str, str]]:
+def _batches(values: Iterable[str]) -> Iterable[tuple[str, dict[str, str]]]:
+    """The ids, ``WINDOW`` at a time, as the list a query names them by and its parameters. A traversal is asked
+    for exactly these ids: a range between the first and the last would take in every id between them, and the
+    named packages are few among many (review of vuln-mosaic-tap#186)."""
     ordered = sorted(set(values))
     for start in range(0, len(ordered), WINDOW):
-        window = ordered[start : start + WINDOW]
-        yield window[0], window[-1]
+        batch = ordered[start : start + WINDOW]
+        yield "[" + ", ".join(f"$i{n}" for n in range(len(batch))) + "]", {f"i{n}": value for n, value in enumerate(batch)}
 
 
 def read_releases(execute: Execute, packages: Iterable[Mapping[str, Any]]) -> dict[str, set[str]]:
@@ -228,25 +231,22 @@ def read_releases(execute: Execute, packages: Iterable[Mapping[str, Any]]) -> di
     system, when the host runs operating systems of exactly one listed release. A host that runs none, an
     unlisted one, or two releases gives no token.
 
-    Two reads, each a traversal bounded by a window of keys, since a traversal takes no ORDER BY or LIMIT
+    Two reads, each a traversal asked for a batch of ids by name, since a traversal takes no ORDER BY or LIMIT
     (unified-systems-com/tap#298): the hosts of the packages, by package id; their operating systems, by host id."""
     wanted = {str(p["eid"]) for p in packages}
     hosts: dict[str, set[str]] = defaultdict(set)  # package id -> host ids
-    installs = (
-        f"MATCH (h:{HOST_TYPE})-[e:{INSTALLS}]->(p:{PACKAGE_TYPE}) WHERE p.entity_id >= $first AND p.entity_id <= $last "
-        "RETURN p.entity_id AS package, h.entity_id AS host"
-    )
-    for first, last in _windows(wanted):
-        for row in _rows(execute, installs, {"first": first, "last": last}):
+    for ids, params in _batches(wanted):
+        installs = f"MATCH (h:{HOST_TYPE})-[e:{INSTALLS}]->(p:{PACKAGE_TYPE}) WHERE p.entity_id IN {ids} RETURN p.entity_id AS package, h.entity_id AS host"
+        for row in _rows(execute, installs, params):
             if row.get("package") in wanted and isinstance(row.get("host"), str):
                 hosts[row["package"]].add(row["host"])
-    runs = (
-        f"MATCH (h:{HOST_TYPE})-[e:{RUNS_OS}]->(o:{OS_TYPE}) WHERE h.entity_id >= $first AND h.entity_id <= $last "
-        "RETURN h.entity_id AS host, o.data.os_id AS os_id, o.data.version_id AS version_id"
-    )
     systems: dict[str, set[tuple[str, str]]] = defaultdict(set)  # host id -> its operating systems
-    for first, last in _windows(host for found in hosts.values() for host in found):
-        for row in _rows(execute, runs, {"first": first, "last": last}):
+    for ids, params in _batches(host for found in hosts.values() for host in found):
+        runs = (
+            f"MATCH (h:{HOST_TYPE})-[e:{RUNS_OS}]->(o:{OS_TYPE}) WHERE h.entity_id IN {ids} "
+            "RETURN h.entity_id AS host, o.data.os_id AS os_id, o.data.version_id AS version_id"
+        )
+        for row in _rows(execute, runs, params):
             if isinstance(row.get("host"), str):
                 systems[row["host"]].add((str(row.get("os_id")), str(row.get("version_id"))))
     token: dict[str, str] = {}
@@ -260,13 +260,10 @@ def read_releases(execute: Execute, packages: Iterable[Mapping[str, Any]]) -> di
 def read_linked(execute: Execute, packages: Iterable[Mapping[str, Any]]) -> set[str]:
     """The ids of the packages that already have a source edge, whoever wrote it."""
     wanted = {str(p["eid"]) for p in packages}
-    query = (
-        f"MATCH (p:{PACKAGE_TYPE})-[e:{DERIVES}]->(s:{SOURCE_TYPE}) WHERE p.entity_id >= $first AND p.entity_id <= $last "
-        "RETURN p.entity_id AS package"
-    )
     linked: set[str] = set()
-    for first, last in _windows(wanted):
-        linked.update(row["package"] for row in _rows(execute, query, {"first": first, "last": last}) if row.get("package") in wanted)
+    for ids, params in _batches(wanted):
+        query = f"MATCH (p:{PACKAGE_TYPE})-[e:{DERIVES}]->(s:{SOURCE_TYPE}) WHERE p.entity_id IN {ids} RETURN p.entity_id AS package"
+        linked.update(row["package"] for row in _rows(execute, query, params) if row.get("package") in wanted)
     return linked
 
 
