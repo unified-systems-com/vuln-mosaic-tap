@@ -25,8 +25,8 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    # Pinned to tap v0.10.0-rc.1 (2ec96262), the manifest floor (COMPAT_FLOOR): the fleet floor (tap#1760),
+    # Pinned to tap v0.10.0 (b1599052), the manifest floor (COMPAT_FLOOR): the fleet floor (tap#1760),
     # which compliance_core 0.9.9 requires. Renovate does not track this pin; move it with the floor.
-    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@2ec962621b5826807c46a040c4c0dda9374ae2cc # v0.10.0-rc.1
+    uses: unified-systems-com/tap/.github/workflows/plugin-ci.yml@b15990524e3b4fd4191ae5fe238a7c6e19e884dd # v0.10.0
     with:
       plugin_slug: vuln_mosaic
