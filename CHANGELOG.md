@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.10](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.9...v0.16.10) (2027-01-02)
+
+
+### Bug Fixes
+
+* require tap 0.10.0 ([0ff6f36](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/0ff6f361d45931f596864070a87a28b7525c0b8e))
+* require tap 0.10.0 ([248539f](https://github.com/unified-systems-com/vuln-mosaic-tap/commit/248539f1ea2a8f5cba1078cb51110040bab0050d))
+
 ## [0.16.9](https://github.com/unified-systems-com/vuln-mosaic-tap/compare/v0.16.8...v0.16.9) (2027-01-01)
 
 
